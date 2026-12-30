@@ -28,7 +28,7 @@ headless.
 
 ## Easiest: the config UI
 
-The simplest way to toggle start-at-login is the **Startup** section in the
+The simplest way to toggle start-at-login is the **Recording** section of the
 config UI (open `http://127.0.0.1:7891`, or the tray's *Open settings*). Flip
 "Start at login" — it applies immediately. The CLI below does the same thing.
 

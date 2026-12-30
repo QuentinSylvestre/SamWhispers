@@ -274,9 +274,6 @@ model = "claude-sonnet-4-20250514"
 api_base = "https://api.anthropic.com"
 
 [postprocess]
-collapse_newlines = true    # Replace \n from whisper segments with spaces
-collapse_spaces = true      # Collapse multiple spaces into one
-trim = true                 # Strip leading/trailing whitespace
 trailing = "newline"        # Append after text: "none", "space", "newline", "double_newline", "tab"
 
 [inject]
@@ -284,13 +281,19 @@ paste_delay = 0.1           # Seconds between clipboard write and Ctrl+V
 
 [vocabulary]
 words = []                  # Words to bias Whisper toward recognizing
-# Per-language: [vocabulary.en] words = ["Bluetooth Low Energy"]
 
 [filler]
 enabled = true              # Remove filler words from transcription
-use_builtins = true         # Include built-in filler lists (English + French)
 words = []                  # Additional filler words to remove
+
+[overlay]
+enabled = true              # On-screen indicator while recording and transcribing
+live_text = false           # Also show your words while you speak
 ```
+
+Settings from older versions that no longer exist are ignored, with a warning in
+the log. The first save from the config UI removes them from the file and keeps
+your previous file next to it as `config.toml.bak`.
 
 ## Usage
 
@@ -367,6 +370,15 @@ a spinner while waiting for transcription, then disappears. Toggle it with
 silently skipped without one (e.g. over SSH). On Linux it targets X11, like the
 rest of the app.
 
+### Live text
+
+Turn on **Show live text** in the config UI (`overlay.live_text`) to see your
+words in the indicator while you speak. About once a second, the last 30 seconds
+of audio are transcribed for display only. The text that gets typed always comes
+from one pass over the whole recording once you stop, so it can differ slightly
+from what you saw. It is off by default and works best on a GPU: on a processor
+the text lags behind.
+
 ### Run in the background with a tray icon
 
 To run SamWhispers in the background with a system tray icon (and start it
@@ -388,12 +400,17 @@ Startup-folder shortcut on Windows).
 
 When the supervisor runs, it serves a local config UI at
 **http://127.0.0.1:7891/** (also reachable via the tray's *Open settings*).
-Edit any setting in the browser and click **Save** — the config is validated,
+Everyday settings are on one page, with the rest folded under **Advanced**. Change
+what you need and click **Save** — the config is validated,
 written to `config.toml`, and the worker restarts automatically when a change
 requires it. The UI also shows worker status and offers Pause/Resume/Restart.
 The supervisor owns the managed `whisper-server`, so most changes restart only
 the lightweight worker; the whisper model is reloaded only when `[whisper]`
 settings change.
+
+A few technical settings are only in `config.toml`: `audio.sample_rate`,
+`inject.paste_delay`, `whisper.server_url`, `whisper.managed`, and the providers'
+`api_base`.
 
 ```bash
 samwhispers-supervisor --web-port 9000  # use a different port
@@ -412,9 +429,8 @@ saved-secret placeholder: leaving it unchanged preserves the key, clearing the
 field removes it, and entering a new value replaces it. Config load,
 validation, and save errors do not echo provider key values.
 
-The Whisper section lets you pick a model from the ones detected on disk (or
-enter a custom path), and **download** any standard whisper.cpp model on demand
-with a progress indicator — handy for grabbing a model you don't have yet.
+**Model** lists the models found on disk. **Get or delete models** below it
+downloads any standard whisper.cpp model, with a progress indicator.
 
 The **Logs** tab shows recent supervisor and worker log output for diagnosing
 issues without `--foreground` mode.
@@ -437,35 +453,6 @@ dictated text translated before it's injected. Translation uses the AI provider
 and API keys configured in `[cleanup]` (so set those up first). The History tab
 shows both the original transcription and its translation. As with cleanup, if
 the API call fails the original text is used.
-
-### Streaming (continuous) transcription
-
-By default SamWhispers transcribes once, when you release the hotkey. Enable
-`streaming.enabled` for continuous transcription that updates while you speak.
-All streaming settings are editable in the config UI.
-
-- **Engine** (`streaming.engine`):
-  - `chunked` — re-decodes the audio via the existing whisper.cpp server every
-    `interval_seconds`. No extra dependency; reuses your current setup.
-  - `faster_whisper` — uses [faster-whisper](https://github.com/SYSTRAN/faster-whisper)
-    (CTranslate2) for incremental decoding. Install with
-    `pip install samwhispers[faster-whisper]` and set `streaming.model`.
-- **Output mode** (`streaming.output_mode`):
-  - `preview` (A) — the evolving text shows in the on-screen overlay; the target
-    app receives only the final paragraph (with cleanup/translate applied). Best
-    when you want the model to revise earlier words before committing.
-  - `progressive` (B) — stable words are typed into the target app as they lock
-    in. Cleanup/translation don't apply in this mode (text is already committed).
-- **Buffer management**: The audio buffer is trimmed at confirmed sentence
-  boundaries (period, exclamation, question mark followed by a capitalized word),
-  keeping memory and CPU cost bounded regardless of recording length. An
-  abbreviation blocklist prevents false trims on "Dr.", "Mr.", etc. The
-  `window_seconds` config acts as a safety ceiling for pathologically long
-  sentences without punctuation. After each trim, the last ~80 committed words
-  are passed as prompt context to maintain style continuity.
-
-Streaming re-decodes repeatedly, so it uses more CPU than batch mode; smaller
-models keep up best. Batch mode remains the default.
 
 ## AI Cleanup Setup
 
@@ -492,28 +479,9 @@ Add words to the `[vocabulary]` section in `config.toml`:
 words = ["RSSI", "pynput", "SamWhispers", "BLE"]
 ```
 
-### Per-language Vocabulary
-
-You can define language-specific words that are only sent when that language is active. Per-language words are merged with the global list:
-
-```toml
-[vocabulary]
-words = ["RSSI", "BLE"]  # Always sent
-
-[vocabulary.en]
-words = ["Bluetooth Low Energy"]
-
-[vocabulary.fr]
-words = ["Bluetooth basse consommation"]
-```
-
-When the active language is `en`, Whisper receives: `RSSI, BLE, Bluetooth Low Energy`. When set to `fr`: `RSSI, BLE, Bluetooth basse consommation`.
-
-**Note**: In `auto` mode, only the global words are sent because the language is unknown until after transcription. If you primarily use auto-detect, put your most important terms in the global `words` list rather than per-language sections.
-
 ### Tips
 
-- Keep the list short. The `initial_prompt` token limit is roughly 150-200 words total (global + per-language combined). A warning is logged if you exceed 100 words.
+- Keep the list short. The `initial_prompt` token limit is roughly 150-200 words total. A warning is logged if you exceed 100 words.
 - Use broadly applicable terms. Domain-specific jargon for a single conversation may cause mild misrecognition in unrelated contexts.
 - Duplicates are automatically removed (case-insensitive).
 
@@ -547,7 +515,6 @@ sig = "Best regards,\nJohn Doe"
 - Keep triggers short and distinctive — avoid phrases that occur naturally in speech.
 - Triggers are matched at word boundaries: a trigger `sig` will not match inside `signal`.
 - When multiple triggers could match, the longest trigger wins.
-- Snippets work in batch mode and streaming preview mode. They do not work in progressive streaming mode (words are injected live before the full phrase is available).
 - If a trigger contains a filler word (e.g., "um"), filler removal runs first and may eat it. Use non-filler triggers.
 
 ## Accent Bias
@@ -590,56 +557,16 @@ When using auto-detect (`languages = ["auto"]`), the accent prompt is always
 active because the detected language is not known at prompt time. For best
 results with accent biasing, use explicit language codes.
 
-## Voice Activity Detection (VAD)
+## Silence Filter
 
-SamWhispers supports Voice Activity Detection via whisper.cpp's built-in Silero VAD integration. VAD provides two benefits:
+Whisper tends to invent words such as "Thank you." when it hears only silence or
+noise. SamWhispers removes the silent parts before transcribing, using the Silero
+model built into whisper.cpp. There is nothing to configure.
 
-1. **Server-side**: Trims silence from audio before decoding, improving transcription quality and speed.
-2. **Client-side**: Auto-stops recording in toggle mode after a configurable silence duration (no need to press the stop key).
-
-### Setup
-
-The VAD model is downloaded automatically by `samwhispers-setup`. To download it manually:
-
-```bash
-# The model is ~860KB
-# It will be placed alongside your whisper models
-samwhispers-setup
-```
-
-### Configuration
-
-```toml
-[vad]
-enabled = true
-model_path = "/path/to/ggml-silero-v6.2.0.bin"
-
-# Server-side (trims silence before decoding)
-threshold = 0.5              # Speech probability threshold (0.0-1.0)
-min_speech_duration_ms = 250
-min_silence_duration_ms = 100
-max_speech_duration_s = 0.0  # 0 = unlimited
-speech_pad_ms = 30
-samples_overlap = 0.1
-
-# Client-side (auto-stop in toggle mode)
-silence_threshold = 0.01     # Audio level below this = silence (0.0-1.0)
-silence_duration = 10.0      # Seconds of silence before auto-stop
-```
-
-### How It Works
-
-**Server-side VAD** passes `--vad` and related flags to the managed whisper-server. The VAD model detects speech segments in the audio, and only those segments are sent to Whisper for decoding. This reduces processing time and eliminates silence-induced hallucinations.
-
-**Client-side VAD** monitors the audio level during recording in toggle mode. When the level stays below `silence_threshold` for longer than `silence_duration` seconds, recording auto-stops automatically. This is inactive in hold mode (where releasing the key is the natural endpoint).
-
-### Tips
-
-- Server-side and client-side VAD are independent — you can enable one or both.
-- Client-side VAD only applies in toggle mode. Hold mode is unaffected.
-- The default 10-second silence duration is generous to avoid cutting off thinking pauses. Reduce it for faster auto-stop.
-- For server-side VAD, `threshold = 0.5` works well for most setups. Increase it if you get false positives in noisy environments.
-- The VAD model is ~860KB (Silero v6.2.0 in GGML format).
+`samwhispers-setup` downloads the model (under 1 MB) next to your Whisper models.
+If it is missing or damaged, dictation works without the filter and the log says
+so; run `samwhispers-setup` again to install it. The filter only applies when
+SamWhispers starts whisper-server itself.
 
 ## Filler Word Removal
 
@@ -669,13 +596,7 @@ Add your own filler words in `config.toml`:
 words = ["hum", "bof", "ouais"]
 ```
 
-Custom words are added alongside the built-in lists. To use only your own words without the built-in lists:
-
-```toml
-[filler]
-use_builtins = false
-words = ["hum", "bof"]
-```
+Custom words are added to the built-in ones.
 
 ### Disabling Filler Removal
 

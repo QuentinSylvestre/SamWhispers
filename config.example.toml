@@ -43,9 +43,6 @@ model = "claude-sonnet-4-20250514"
 api_base = "https://api.anthropic.com"
 
 [postprocess]
-collapse_newlines = true     # Replace \n from whisper segments with spaces
-collapse_spaces = true       # Collapse multiple spaces into one
-trim = true                  # Strip leading/trailing whitespace
 trailing = "newline"         # Append after text: "none", "space", "newline", "double_newline", "tab"
 
 [inject]
@@ -56,18 +53,11 @@ paste_delay = 0.1  # seconds between clipboard write and Ctrl+V
 # Keep this list short and broadly applicable -- domain-specific jargon
 # for a single conversation may cause mild misrecognition in unrelated contexts.
 # Best for: proper nouns, project names, technical terms you use frequently.
-# Token limit: ~150-200 words total (shared with per-language lists).
+# Token limit: ~150-200 words total.
 words = []
-
-# Per-language vocabulary (merged with global words when that language is active).
-# [vocabulary.en]
-# words = ["Bluetooth Low Energy"]
-# [vocabulary.fr]
-# words = ["Bluetooth basse consommation"]
 
 [filler]
 enabled = true          # Remove filler words from transcription
-use_builtins = true     # Include built-in filler lists (English + French)
 words = []              # Additional filler words to remove (elongated variants auto-detected)
 # Built-in English: um, uh, hmm, mhm
 # Built-in French: euh, heu, mmh, pfff
@@ -98,29 +88,5 @@ target_language = "en"  # Target language code (e.g. en, fr, es, ja)
 enabled = true          # Floating on-screen indicator while recording/transcribing
 # Shows a few animated bars (driven by mic level) while recording and a spinner
 # while waiting for transcription. Needs a display; silently off without one.
-
-[streaming]
-enabled = false             # Continuous transcription instead of batch-at-the-end
-engine = "chunked"          # "chunked" (whisper.cpp re-decode) or "faster_whisper"
-output_mode = "preview"     # "preview" (A: live panel, inject final paragraph)
-                            #   or "progressive" (B: type stable words as you speak)
-interval_seconds = 0.8      # How often to re-decode while speaking
-window_seconds = 30.0       # Max audio window per tick (caps CPU cost for long recordings)
-min_words_after_sentence = 1  # Words committed after sentence-end before buffer trim
-model = "base"              # faster-whisper model name or path (faster_whisper engine)
-compute_type = "int8"       # faster-whisper compute type (int8, float16, ...)
-# The faster_whisper engine needs: pip install samwhispers[faster-whisper]
-
-[vad]
-enabled = false             # Enable Voice Activity Detection
-model_path = ""             # Path to Silero VAD ONNX model (downloaded by samwhispers-setup)
-# Server-side VAD (trims silence before decoding)
-threshold = 0.5             # Speech probability threshold (0.0-1.0)
-min_speech_duration_ms = 250
-min_silence_duration_ms = 100
-max_speech_duration_s = 0.0 # 0 = unlimited
-speech_pad_ms = 30
-samples_overlap = 0.1
-# Client-side VAD (auto-stop in toggle mode after silence)
-silence_threshold = 0.01    # Audio level below this = silence (0.0-1.0)
-silence_duration = 10.0     # Seconds of silence before auto-stop (toggle mode only)
+live_text = false       # Also show your words while you speak (best on a GPU). The typed
+                        # text still comes from one pass over the whole recording.
