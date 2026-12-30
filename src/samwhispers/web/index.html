@@ -264,7 +264,7 @@ button.primary:disabled { opacity: .5; cursor: default; }
     <div class="hint">Comma-separated cycle order, e.g. auto, en, fr</div>
     <div class="field"><label>Accent bias</label><select data-path="whisper.accent" data-meta="languages" data-allow-empty="1"></select></div>
     <div class="field" data-show-when="whisper.accent=!empty"><label>Accent prompt</label><input type="text" data-path="whisper.accent_prompt" /></div>
-    <div class="hint">Custom override for the accent conditioning prompt</div>
+    <div class="hint">Leave empty to use the default shown in grey. Reset when you change the accent.</div>
   </div>
 
   <div class="savebar">
@@ -486,6 +486,7 @@ button.primary:disabled { opacity: .5; cursor: default; }
 
 <script>
 const state = { config: null, meta: null, models: null };
+let cleanConfig = null;  // last loaded or saved config, as JSON
 const SAFE_METHODS = new Set(["GET", "HEAD", "OPTIONS"]);
 const SECRET_SENTINEL = "__SAMWHISPERS_SECRET_SET__";
 const SECRET_PATHS = ["cleanup.openai.api_key", "cleanup.anthropic.api_key"];
@@ -551,6 +552,8 @@ function toast(msg, kind) {
 for (const item of document.querySelectorAll(".nav-item[data-page]")) {
   item.addEventListener("click", (e) => {
     e.preventDefault();
+    // Keep the page in the URL so a refresh stays on it
+    history.replaceState(null, "", "#" + item.dataset.page);
     document.querySelectorAll(".nav-item").forEach(n => n.classList.remove("active"));
     item.classList.add("active");
     document.querySelectorAll(".page").forEach(p => p.classList.remove("active"));
@@ -567,11 +570,14 @@ for (const item of document.querySelectorAll(".nav-item[data-page]")) {
 document.getElementById("menuToggle").addEventListener("click", () => {
   document.getElementById("sidebar").classList.toggle("open");
 });
-// Deep-link: open page from URL hash (e.g. #logs)
-if (location.hash) {
-  const target = document.querySelector(`.nav-item[data-page="${location.hash.slice(1)}"]`);
-  if (target) target.click();
+// Deep-link: open page from URL hash (e.g. #logs). Called at boot and on hash change.
+function openPageFromHash() {
+  const name = location.hash.slice(1);
+  for (const item of document.querySelectorAll(".nav-item[data-page]")) {
+    if (item.dataset.page === name) item.click();
+  }
 }
+window.addEventListener("hashchange", openPageFromHash);
 
 // --- Config rendering ---
 function fillSelect(el) {
@@ -616,8 +622,19 @@ function render() {
         : "Enter a new secret";
     }
   }
+  showDefaultAccentPrompt();
   applyVisibility();
   renderSnippets();
+  cleanConfig = JSON.stringify(state.config);
+  updateDirtyState();
+}
+
+// An empty accent prompt means "use the default for this accent": show which one that is.
+function showDefaultAccentPrompt() {
+  const sel = document.querySelector('[data-path="whisper.accent"]');
+  const name = (sel.selectedOptions[0]?.textContent || "").replace(/ \(.*\)$/, "");
+  document.querySelector('[data-path="whisper.accent_prompt"]').placeholder =
+    state.meta.accent_prompts?.[sel.value] || `The speaker has a ${name} accent.`;
 }
 
 function populateActiveModelSelect() {
@@ -733,7 +750,6 @@ function renderModelManager() {
 document.getElementById("modelSearch").addEventListener("input", renderModelManager);
 
 // --- Downloads ---
-function esc(s) { const d = document.createElement("div"); d.textContent = s; return d.innerHTML; }
 function fmtMB(n) { return (n / 1048576).toFixed(0) + " MB"; }
 
 async function startModelDownload(name) {
@@ -832,8 +848,13 @@ async function deleteCustomModel(filename) {
 
 // --- Model select sync ---
 document.querySelector(".content").addEventListener("change", (e) => {
-  applyVisibility();
   const sel = e.target;
+  if (sel.dataset?.path === "whisper.accent") {
+    // A custom prompt describes one accent; don't carry it over to another
+    document.querySelector('[data-path="whisper.accent_prompt"]').value = "";
+    showDefaultAccentPrompt();
+  }
+  applyVisibility();
   if (sel.dataset && sel.dataset.fill && sel.value) {
     const target = document.querySelector(`[data-path="${sel.dataset.fill}"]`);
     if (target) target.value = sel.value;
@@ -903,7 +924,10 @@ async function save() {
   }
   collect();
   try {
+    const sent = JSON.stringify(state.config);
     const r = await api("PUT", "/api/config", state.config);
+    cleanConfig = sent;
+    updateDirtyState();
     toast(r.restarted ? "Saved \u2014 worker restarting\u2026" : "Saved.", "ok");
     if (r.warnings && r.warnings.length) {
       toast("Warning: " + r.warnings.join(" \u00b7 "), "warn");
@@ -1012,7 +1036,7 @@ function renderEntry(e) {
   const translated = e.translated_text
     ? `<div class="text" style="color:var(--muted);margin-top:6px">\u21b3 ${esc(e.translated_text)}</div>` : "";
   div.innerHTML =
-    `<div class="meta"><span>${fmtTime(e.created_at)}</span>${lang}${clean}${dur}` +
+    `<div class="meta"><input type="checkbox" class="entry-check" data-id="${e.id}" aria-label="Select entry" style="margin-right:8px;vertical-align:middle" /><span>${fmtTime(e.created_at)}</span>${lang}${clean}${dur}` +
     `<span class="row-actions"><button data-copy>Copy</button><button data-del>Delete</button></span></div>` +
     `<div class="text">${esc(e.text)}</div>${translated}`;
   div.querySelector("[data-copy]").addEventListener("click", () =>
@@ -1138,7 +1162,6 @@ function collectSnippets() {
 }
 
 document.getElementById("btnAddSnippet").addEventListener("click", () => addSnippetRow("", ""));
-document.getElementById("btnSaveSnippets").addEventListener("click", () => { collectSnippets(); save(); });
 
 // --- VAD model selector (aligned with whisper model manager style) ---
 const VAD_MODEL_NAME = "silero-v6.2.0";
@@ -1199,8 +1222,6 @@ document.getElementById("vadModelSelect").addEventListener("change", (e) => {
   if (e.target.value) document.querySelector('[data-path="vad.model_path"]').value = e.target.value;
 });
 
-document.getElementById("btnSaveVad").addEventListener("click", save);
-
 // --- Accessibility: bind labels to inputs ---
 (function() {
   let uid = 0;
@@ -1218,6 +1239,7 @@ document.getElementById("btnSaveVad").addEventListener("click", save);
 // --- Boot ---
 loadAll();
 loadStatus();
+openPageFromHash();
 
 // Status polling: 5s stable, 2s during transitions, pause when hidden
 let statusInterval = 5000;
@@ -1272,7 +1294,9 @@ function addBulkDeleteUI() {
     const checks = document.querySelectorAll("#histList .entry-check:checked");
     if (!checks.length) return;
     if (!confirm(`Delete ${checks.length} selected entries?`)) return;
-    for (const c of checks) await api("DELETE", `/api/history/${c.dataset.id}`);
+    await api("POST", "/api/history/delete-batch", { ids: [...checks].map(c => Number(c.dataset.id)) });
+    delSelBtn.hidden = true;
+    selBtn.textContent = "Select all";
     loadHistory(true);
     toast(`Deleted ${checks.length} entries.`, "ok");
   });
@@ -1287,50 +1311,9 @@ function addBulkDeleteUI() {
   });
 }
 
-// Patch renderEntry to include checkbox
-const origRenderEntry = renderEntry;
-function renderEntryWithCheckbox(e) {
-  const div = origRenderEntry(e);
-  const cb = document.createElement("input");
-  cb.type = "checkbox";
-  cb.className = "entry-check";
-  cb.dataset.id = e.id;
-  cb.style.cssText = "margin-right:8px;vertical-align:middle;";
-  div.querySelector(".meta").prepend(cb);
-  return div;
-}
-// Override
-window._renderEntry = renderEntryWithCheckbox;
-
-// Patch loadHistory to use the checkbox version
-const origLoadHistory = loadHistory;
-async function loadHistoryPatched(reset) {
-  if (reset) { histOffset = 0; document.getElementById("histList").innerHTML = ""; }
-  const q = document.getElementById("histSearch").value.trim();
-  const url = `/api/history?limit=${HIST_PAGE}&offset=${histOffset}` + (q ? `&q=${encodeURIComponent(q)}` : "");
-  const { items, total } = await api("GET", url);
-  histTotal = total;
-  const list = document.getElementById("histList");
-  if (reset && items.length === 0) list.innerHTML = `<div class="empty">No transcriptions yet.</div>`;
-  for (const e of items) list.appendChild(renderEntryWithCheckbox(e));
-  histOffset += items.length;
-  document.getElementById("btnHistMore").hidden = histOffset >= histTotal;
-}
-// Re-bind
-loadHistory = loadHistoryPatched;
-document.getElementById("histSearch").removeEventListener("input", () => {});
-document.getElementById("histSearch").addEventListener("input", () => { clearTimeout(histTimer); histTimer = setTimeout(() => loadHistory(true), 250); });
-
 addBulkDeleteUI();
 
-// #11 Auto-scroll logs when new content arrives (already partially implemented via logAutoScroll)
-// The existing renderLogs() already scrolls when logAutoScroll is true. Just make sure loadLogs
-// is called on the Logs tab poll and auto-scroll fires. Already done above.
-
 // #12 Unsaved-changes indicator (dirty state tracking)
-let cleanConfig = null;
-const origRender = render;
-render = function() { origRender(); cleanConfig = JSON.stringify(state.config); updateDirtyState(); };
 document.querySelector(".content").addEventListener("input", updateDirtyState);
 document.querySelector(".content").addEventListener("change", updateDirtyState);
 
@@ -1342,10 +1325,6 @@ function updateDirtyState() {
     btn.textContent = dirty ? "Save •" : "Save";
   }
 }
-
-// Reset dirty after save
-const origSave2 = save;
-save = async function() { await origSave2(); cleanConfig = JSON.stringify(state.config); updateDirtyState(); };
 
 // Check faster_whisper availability after models load
 checkFasterWhisperAvailable();

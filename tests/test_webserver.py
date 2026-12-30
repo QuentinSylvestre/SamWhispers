@@ -589,7 +589,7 @@ def test_history_list_and_search(history_client: tuple[TestClient, HistoryStore]
     res = client.get("/api/history").json()
     assert len(res["items"]) == 2
     assert res["items"][0]["text"] == "meeting notes"  # recent first
-    assert res["next_before_id"] is not None
+    assert res["next_before_id"] is None  # everything fits on one page
 
     filtered = client.get("/api/history", params={"q": "milk"}).json()
     assert len(filtered["items"]) == 1
@@ -814,3 +814,69 @@ def test_models_endpoint_includes_custom(
     body = resp.json()
     assert "custom" in body
     assert "ggml-custom-test.bin" in body["custom"]
+
+
+def test_history_last_page_has_no_cursor(
+    history_client: tuple[TestClient, HistoryStore],
+) -> None:
+    """The UI hides "Load more" when there is no cursor."""
+    client, store = history_client
+    for i in range(3):
+        store.add(f"e{i}")
+    page1 = client.get("/api/history", params={"limit": 2}).json()
+    page2 = client.get(
+        "/api/history", params={"limit": 2, "before_id": page1["next_before_id"]}
+    ).json()
+    assert [i["text"] for i in page1["items"] + page2["items"]] == ["e2", "e1", "e0"]
+    assert page2["next_before_id"] is None
+
+
+def test_put_config_accent_change_keeps_whisper_server(
+    client_and_sup: tuple[TestClient, FakeSupervisor, Path],
+) -> None:
+    """Accent and languages are sent per request: no slow model reload."""
+    client, sup, _ = client_and_sup
+    cfg = client.get("/api/config").json()
+    cfg["whisper"]["managed"] = False
+    client.put("/api/config", json=cfg, headers=_csrf_headers(client))
+    sup.calls.clear()
+    cfg["whisper"]["accent"] = "fr"
+    cfg["whisper"]["languages"] = ["auto", "en"]
+    client.put("/api/config", json=cfg, headers=_csrf_headers(client))
+    assert sup.calls == ["apply(whisper=False)"]
+
+
+def test_put_config_rejects_unknown_hotkey(
+    client_and_sup: tuple[TestClient, FakeSupervisor, Path],
+) -> None:
+    client, sup, _ = client_and_sup
+    cfg = client.get("/api/config").json()
+    cfg["whisper"]["managed"] = False
+    cfg["hotkey"]["key"] = "ctrl+foo"
+    res = client.put("/api/config", json=cfg, headers=_csrf_headers(client))
+    assert res.status_code == 400
+    assert "foo" in res.json()["detail"]
+    assert sup.calls == []
+
+
+def test_serve_works_without_a_terminal(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Started at login under pythonw, sys.stderr is None; the web UI must still run."""
+    import socket
+    import sys
+    import time
+
+    from samwhispers.webserver import serve
+
+    monkeypatch.setattr(sys, "stdout", None)
+    monkeypatch.setattr(sys, "stderr", None)
+    with socket.socket() as probe:
+        probe.bind(("127.0.0.1", 0))
+        port = probe.getsockname()[1]
+    handle = serve(create_app(None, config_path=str(tmp_path / "config.toml")), port=port)
+    try:
+        deadline = time.monotonic() + 5
+        while not handle.is_ready and time.monotonic() < deadline:
+            time.sleep(0.02)
+        assert handle.is_ready
+    finally:
+        handle.shutdown()

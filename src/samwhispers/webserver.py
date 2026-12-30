@@ -178,6 +178,16 @@ def _safe_config_error(message: str, config_path: str | Path | None, *posted: di
     return sanitize_secret_values(message, _config_redaction_context(config_path), *posted)
 
 
+def _whisper_server_changed(old: Any, new: Any) -> bool:
+    """True if a whisper setting baked into the server process changed.
+
+    Languages and accent are sent with each request, so they don't need the
+    slow model reload.
+    """
+    fields = ("server_url", "managed", "server_bin", "model_path")
+    return any(getattr(old, f) != getattr(new, f) for f in fields)
+
+
 def _vad_server_changed(old: Any, new: Any) -> bool:
     """Server-side VAD fields that require whisper-server restart."""
     return bool(
@@ -270,6 +280,7 @@ def create_app(
             _VALID_STREAM_ENGINES,
             _VALID_STREAM_MODES,
             _VALID_TRAILING,
+            ACCENT_PROMPTS,
             LANGUAGE_NAMES,
             WHISPER_LANGUAGES,
         )
@@ -278,6 +289,7 @@ def create_app(
         import importlib.util
 
         return {
+            "accent_prompts": ACCENT_PROMPTS,
             "languages": [{"code": c, "name": LANGUAGE_NAMES.get(c, c)} for c in languages],
             "modes": list(_VALID_MODES),
             "providers": list(_VALID_PROVIDERS),
@@ -614,7 +626,7 @@ def create_app(
         whisper_restarted = False
         if supervisor is not None and requires_restart(old_cfg, new_cfg):
             whisper_restarted = (
-                old_cfg.whisper != new_cfg.whisper
+                _whisper_server_changed(old_cfg.whisper, new_cfg.whisper)
                 or _vad_server_changed(old_cfg.vad, new_cfg.vad)
             )
             supervisor.apply_config_change(restart_whisper=whisper_restarted)
@@ -631,7 +643,8 @@ def create_app(
         limit: int = 50, before_id: int | None = None, q: str | None = None
     ) -> dict[str, Any]:
         items = store.list(limit=limit, before_id=before_id, search=q)
-        next_before_id = items[-1]["id"] if items else None
+        # A short page is the last one: no cursor, so the UI stops offering more.
+        next_before_id = items[-1]["id"] if items and len(items) >= limit else None
         return {"items": items, "next_before_id": next_before_id}
 
     @app.delete("/api/history/{entry_id}")
@@ -717,7 +730,7 @@ class WebServerHandle:
     def csrf_token(self) -> str | None:
         """CSRF token for the web UI, or None if not available."""
         try:
-            return self.server.config.app.state.csrf_token  # type: ignore[attr-defined]
+            return str(self.server.config.app.state.csrf_token)
         except AttributeError as e:
             log.debug("csrf_token unavailable via server.config.app.state: %s", e)
             return None
@@ -739,7 +752,9 @@ def serve(
 
     app.state.web_host = host
     app.state.web_port = port
-    config = uvicorn.Config(app, host=host, port=port, log_level="warning")
+    # log_config=None: uvicorn's default needs sys.stderr, which is None under
+    # pythonw (login start). Its messages go to our own logging instead.
+    config = uvicorn.Config(app, host=host, port=port, log_level="warning", log_config=None)
     server = uvicorn.Server(config)
     # uvicorn skips installing signal handlers when not on the main thread,
     # so it coexists with the tray/signal handling in the supervisor.
