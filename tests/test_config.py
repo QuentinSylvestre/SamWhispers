@@ -62,7 +62,7 @@ def test_invalid_mode(tmp_path: Path) -> None:
     """Invalid hotkey mode raises ValueError."""
     cfg = tmp_path / "config.toml"
     cfg.write_text('[hotkey]\nmode = "bad"\n')
-    with pytest.raises(ValueError, match="Invalid hotkey mode"):
+    with pytest.raises(ValueError, match="Invalid hotkey.mode"):
         load_config(cfg)
 
 
@@ -70,7 +70,7 @@ def test_invalid_provider(tmp_path: Path) -> None:
     """Invalid cleanup provider raises ValueError."""
     cfg = tmp_path / "config.toml"
     cfg.write_text('[cleanup]\nprovider = "google"\n[whisper]\nmanaged = false\n')
-    with pytest.raises(ValueError, match="Invalid cleanup provider"):
+    with pytest.raises(ValueError, match="Invalid cleanup.provider"):
         load_config(cfg)
 
 
@@ -523,4 +523,12 @@ def test_negative_numbers_rejected_by_name(tmp_path: Path, setting: str) -> None
     cfg = tmp_path / "config.toml"
     cfg.write_text(f"[whisper]\nmanaged = false\n[{section}]\n{key} = -1\n")
     with pytest.raises(ValueError, match=setting):
+        load_config(cfg)
+
+
+def test_fractional_history_size_rejected(tmp_path: Path) -> None:
+    """SQLite refuses it on every save, so history would silently stop."""
+    cfg = tmp_path / "config.toml"
+    cfg.write_text("[whisper]\nmanaged = false\n[history]\nmax_entries = 100.5\n")
+    with pytest.raises(ValueError, match="history.max_entries"):
         load_config(cfg)

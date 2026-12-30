@@ -13,7 +13,8 @@ with a system tray icon showing whether it's running.
   and restarts it automatically if it crashes;
 - owns the managed `whisper-server` (when `whisper.managed = true`), so the
   worker can be restarted after a config change without reloading the whisper
-  model. The model is only reloaded when `[whisper]` settings themselves change.
+  model. The model is only reloaded when you change the model, what it runs on, or
+  the server address.
 
 Run it manually to try it out:
 

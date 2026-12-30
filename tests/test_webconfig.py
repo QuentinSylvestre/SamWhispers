@@ -231,3 +231,23 @@ def test_requires_restart_detects_change() -> None:
 def test_validate_config_dict_returns_appconfig() -> None:
     cfg = validate_config_dict({"whisper": {"managed": False}, "audio": {"sample_rate": 8000}})
     assert cfg.audio.sample_rate == 8000
+
+
+def test_processor_build_from_setup_stays_selectable_after_choosing_the_gpu(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from samwhispers.bootstrap import server_bin_path
+    from samwhispers.history import resolve_data_dir
+    from samwhispers.webconfig import list_whisper_models, list_whisper_servers
+
+    monkeypatch.chdir(tmp_path)
+    cpu = server_bin_path(resolve_data_dir() / "whisper.cpp")
+    model = resolve_data_dir() / "models" / "ggml-base.bin"
+    gpu = tmp_path / "tools" / "whisper-cuda" / "whisper-server.exe"
+    for file in (cpu, model, gpu, gpu.with_name("ggml-cuda.dll")):
+        file.parent.mkdir(parents=True, exist_ok=True)
+        file.write_bytes(b"x")
+    config = tmp_path / "config.toml"
+    config.write_text(f"[whisper]\nserver_bin = '{gpu}'\nmodel_path = 'elsewhere/big.bin'\n")
+    assert [s["label"] for s in list_whisper_servers(config)] == ["NVIDIA GPU", "Processor (CPU)"]
+    assert str(model) in [m["path"] for m in list_whisper_models(config)]

@@ -111,7 +111,7 @@ model_path = "tools/whisper.cpp/models/ggml-large-v3-turbo.bin"
 ```
 
 You can also switch between processor and GPU in the config UI, under
-**Whisper engine > Runs on**. Pick a small model such as `base` for the processor.
+**Speech recognition > Runs on**. Pick a small model such as `base` for the processor.
 
 The model uses about 2 GB of GPU memory while SamWhispers runs.
 
@@ -178,7 +178,7 @@ existence — no hash verification is applied to user-managed paths.
 
 ### Discovering Additional Models
 
-The config UI includes a **Browse more models** button (in the Model section)
+The config UI includes a **Browse more models** button (under **Get or delete models**)
 that lists all `ggml-*.bin` files from the official
 [ggerganov/whisper.cpp](https://huggingface.co/ggerganov/whisper.cpp) Hugging
 Face repository. Select a model to pin and download it with full SHA256
@@ -405,8 +405,8 @@ what you need and click **Save** — the config is validated,
 written to `config.toml`, and the worker restarts automatically when a change
 requires it. The UI also shows worker status and offers Pause/Resume/Restart.
 The supervisor owns the managed `whisper-server`, so most changes restart only
-the lightweight worker; the whisper model is reloaded only when `[whisper]`
-settings change.
+the lightweight worker; the whisper model is reloaded only when you change the
+model, what it runs on, or the server address.
 
 A few technical settings are only in `config.toml`: `audio.sample_rate`,
 `inject.paste_delay`, `whisper.server_url`, `whisper.managed`, and the providers'

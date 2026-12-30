@@ -396,7 +396,7 @@ def _validate(config: AppConfig) -> None:
     """Validate config values, raise ValueError on invalid."""
     if config.hotkey.mode not in _VALID_MODES:
         raise ValueError(
-            f"Invalid hotkey mode {config.hotkey.mode!r}, must be one of {_VALID_MODES}"
+            f"Invalid hotkey.mode {config.hotkey.mode!r}, must be one of {_VALID_MODES}"
         )
     from samwhispers.hotkeys import check_hotkey
 
@@ -464,7 +464,7 @@ def _validate(config: AppConfig) -> None:
         raise ValueError(f"inject.paste_delay must be >= 0, got {config.inject.paste_delay}")
     if config.cleanup.provider not in _VALID_PROVIDERS:
         raise ValueError(
-            f"Invalid cleanup provider {config.cleanup.provider!r}, "
+            f"Invalid cleanup.provider {config.cleanup.provider!r}, "
             f"must be one of {_VALID_PROVIDERS}"
         )
     if config.cleanup.enabled:
@@ -485,9 +485,10 @@ def _validate(config: AppConfig) -> None:
             f"must be one of {_VALID_TRAILING}"
         )
 
-    if config.history.max_entries < 0:
+    if not isinstance(config.history.max_entries, int) or config.history.max_entries < 0:
         raise ValueError(
-            f"Invalid history.max_entries {config.history.max_entries}, must be >= 0 (0 = unlimited)"
+            f"Invalid history.max_entries {config.history.max_entries}, "
+            "must be a whole number >= 0 (0 = unlimited)"
         )
 
     if config.translation.target_language not in WHISPER_LANGUAGES or (

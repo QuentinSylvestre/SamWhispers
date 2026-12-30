@@ -16,6 +16,7 @@ from pathlib import Path
 from typing import Any
 
 from samwhispers.config import AppConfig, build_config, find_config, unknown_settings
+from samwhispers.history import resolve_data_dir
 from samwhispers.model_manifest import VAD_ARTIFACT
 
 log = logging.getLogger("samwhispers.web")
@@ -40,27 +41,29 @@ def list_whisper_servers(path: str | Path | None = None) -> list[dict[str, str]]
     The configured one is always included, spelled as in the config so the
     picker can select it.
     """
+    from samwhispers.bootstrap import server_bin_path
     from samwhispers.server import _resolve_server_bin
 
     current = current_app_config(path).whisper.server_bin
+    from_setup = str(server_bin_path(resolve_data_dir() / "whisper.cpp"))
     servers: dict[str, dict[str, str]] = {}
-    for raw in (current, *_SERVER_BUILDS):
+    for raw in (current, *_SERVER_BUILDS, from_setup):
         resolved = Path(_resolve_server_bin(raw))
         if str(resolved) in servers or not resolved.is_file():
             continue
         on_gpu = any(resolved.parent.glob("*ggml-cuda*"))
-        servers[str(resolved)] = {
-            "label": "NVIDIA GPU" if on_gpu else "Processor (CPU)",
-            "path": raw,
-        }
+        label = "NVIDIA GPU" if on_gpu else "Processor (CPU)"
+        if any(s["label"] == label for s in servers.values()):
+            continue  # one of each kind is enough to choose from
+        servers[str(resolved)] = {"label": label, "path": raw}
     return sorted(servers.values(), key=lambda s: s["label"])
 
 
 def list_whisper_models(config_path: Path | str | None = None) -> list[dict[str, str]]:
     """Discover whisper.cpp ``*.bin`` model files near the configured model path.
 
-    Scans the directory of the current ``whisper.model_path`` plus the default
-    ``tools/whisper.cpp/models`` dir, and always includes the currently
+    Scans the directory of the current ``whisper.model_path``, the default
+    ``tools/whisper.cpp/models`` and where ``samwhispers-setup`` puts models, and always includes the currently
     configured path so it round-trips even if not on disk.
     """
     cfg = current_app_config(config_path)
@@ -69,7 +72,12 @@ def list_whisper_models(config_path: Path | str | None = None) -> list[dict[str,
     # Determine a project-relative models dir based on config file location
     config_file = Path(config_path) if config_path else resolve_config_path()
     project_models = config_file.parent / "tools" / "whisper.cpp" / "models"
-    for directory in (model_path.parent, project_models, Path("tools/whisper.cpp/models")):
+    for directory in (
+        model_path.parent,
+        project_models,
+        Path("tools/whisper.cpp/models"),
+        resolve_data_dir() / "models",
+    ):
         try:
             if directory.is_dir():
                 for f in sorted(directory.glob("*.bin")):
