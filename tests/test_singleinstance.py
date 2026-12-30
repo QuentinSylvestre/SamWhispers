@@ -82,7 +82,11 @@ def test_concurrent_foreground_only_one_wins(tmp_path: Path) -> None:
             lock = si.InstanceLock()
             result = lock.acquire()
             if result:
-                time.sleep(0.3)
+                # Hold the lock until every other child has tried, however slow it is.
+                others = [pathlib.Path(r"{tmp_path}") / f"result_{{i}}.json"
+                          for i in range({N}) if i != child_id]
+                while not all(o.exists() for o in others) and time.time() < go_time + 5:
+                    time.sleep(0.02)
                 lock.release()
 
         out = pathlib.Path(r"{tmp_path}") / f"result_{{child_id}}.json"
