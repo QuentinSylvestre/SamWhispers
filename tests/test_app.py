@@ -709,3 +709,38 @@ def test_live_text_never_reaches_the_document() -> None:
         live.call_args.kwargs["show"]("um, rough\n words")
     app.overlay.set_preview.assert_called_with("rough words")
     app.injector.inject.assert_not_called()
+
+
+def test_live_text_never_starts_after_the_key_was_released() -> None:
+    """A quick tap: the release is handled while the recording is still starting."""
+    app = _make_app()
+    app.overlay = MagicMock()
+    app.config.overlay.live_text = True
+
+    def slow_client(*args: object) -> MagicMock:
+        app._on_record_stop()
+        return MagicMock()
+
+    with (
+        patch("samwhispers.app.WhisperClient", side_effect=slow_client),
+        patch("samwhispers.app.LiveText") as live,
+    ):
+        app._on_record_start()
+    live.return_value.start.assert_not_called()
+    live.return_value.stop.assert_called_once()
+
+
+def test_release_before_the_recorder_started_does_not_leave_it_running() -> None:
+    app = _make_app()
+    app.overlay = MagicMock()
+    calls: list[str] = []
+    app.recorder.stop.side_effect = lambda: calls.append("stop") or b""
+
+    def slow_start() -> None:
+        app._on_record_stop()
+        calls.append("started")
+
+    app.recorder.start.side_effect = slow_start
+    app._on_record_start()
+    assert calls == ["stop", "started", "stop"]
+    assert "recording" not in [c.args[0] for c in app.overlay.set_state.call_args_list]

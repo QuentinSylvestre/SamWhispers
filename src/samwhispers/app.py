@@ -60,6 +60,7 @@ class SamWhispers:
         self._lock = threading.Lock()
         self._work_queue: queue.Queue[bytes] = queue.Queue()
         self._pending = 0  # recordings stopped but not yet fully processed
+        self._recording_id = 0  # tells a recording from the one before it
         self._shutdown_event = threading.Event()
 
         self._languages = config.whisper.languages
@@ -267,6 +268,8 @@ class SamWhispers:
             busy = self._state == State.RECORDING
             if not busy:
                 self._state = State.RECORDING
+                self._recording_id += 1
+            recording_id = self._recording_id
         if busy:
             log.warning("Already recording, ignoring hotkey")
             return
@@ -278,28 +281,44 @@ class SamWhispers:
                 self._state = State.PROCESSING if self._pending else State.IDLE
             self.hotkey_listener.reset_toggle()
             return
-        self._set_overlay("recording")
-        self._start_live_text()
+        # The key is released on another thread, possibly before we get here.
+        with self._lock:
+            if not self._is_current(recording_id):
+                if self._recording_id == recording_id:
+                    self.recorder.stop()  # the release may have come before start()
+                return
+            self._set_overlay("recording")
+        self._start_live_text(recording_id)
         log.info("Recording...")
 
-    def _start_live_text(self) -> None:
+    def _is_current(self, recording_id: int) -> bool:
+        """Whether that recording is still under way. Call with the lock held."""
+        return self._state == State.RECORDING and self._recording_id == recording_id
+
+    def _start_live_text(self, recording_id: int) -> None:
         if self.overlay is None or not self.config.overlay.live_text:
             return
         overlay = self.overlay
         overlay.set_preview("")
         client = WhisperClient(self.config.whisper.server_url, self.whisper.language)
         client.prompt = self.whisper.prompt
-        self._live_text = LiveText(
+        live = LiveText(
             self.recorder,
             client,
             show=lambda text: overlay.set_preview(self.postprocessor.normalize(text)),
             sample_rate=self.config.audio.sample_rate,
             busy=lambda: self._pending > 0,
         )
-        self._live_text.start()
+        with self._lock:
+            if self._is_current(recording_id):
+                self._live_text = live
+                live.start()
+                return
+        live.stop()  # already released: nobody else would stop it
 
     def _stop_live_text(self) -> None:
-        live, self._live_text = self._live_text, None
+        with self._lock:
+            live, self._live_text = self._live_text, None
         if live is not None:
             live.stop()
 
@@ -326,8 +345,7 @@ class SamWhispers:
             idle = self._state == State.PROCESSING and self._pending == 0
             if idle:
                 self._state = State.IDLE
-        if idle:
-            self._set_overlay("idle")
+                self._set_overlay("idle")
 
     def _on_auto_stop(self, wav_bytes: bytes) -> None:
         """Handle the max-duration auto-stop by processing the recorded audio.

@@ -53,7 +53,7 @@ def _find_silence_model(models_dir: Path) -> Path | None:
     path = models_dir / VAD_ARTIFACT.filename
     if not path.is_file():
         log.info(
-            "Silence filter off: %s not found. Run samwhispers-setup, or download %s there.",
+            "Silence filter off: %s not found. Download it there from %s",
             path,
             VAD_ARTIFACT.url,
         )

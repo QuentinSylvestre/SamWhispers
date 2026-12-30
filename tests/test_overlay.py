@@ -123,5 +123,5 @@ def test_last_lines_keeps_the_newest_words() -> None:
     text = "one two three four five six seven"
     assert last_lines(text, 11, len) == "five six\nseven"
     assert last_lines("short", 11, len) == "short"
-    assert last_lines("unbreakablelongword next", 5, len) == "unbreakablelongword\nnext"
+    assert last_lines("今日は良い天気です", 4, len) == "い天気で\nす"  # no spaces to break at
     assert last_lines("", 11, len) == ""

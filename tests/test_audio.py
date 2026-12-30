@@ -6,6 +6,7 @@ import struct
 import wave
 import io
 from collections import deque
+from unittest.mock import patch
 
 import numpy as np
 
@@ -226,3 +227,18 @@ def test_snapshot_returns_only_the_recent_part() -> None:
     recent = recorder.snapshot(max_samples=150)
     assert recent[0] == 3.0 and recent[-1] == 4.0
     assert recent.size == 200
+
+
+def test_audio_is_kept_when_the_device_fails_to_stop() -> None:
+    """E.g. the microphone was unplugged while recording."""
+    received: list[bytes] = []
+    recorder = AudioRecorder(keep_stream_open=True, on_auto_stop=received.append)
+    with patch("sounddevice.InputStream") as stream:
+        stream.return_value.samplerate = 16000.0
+        stream.return_value.stop.side_effect = OSError("device gone")
+        recorder.start()
+        recorder._callback(np.full((1600, 1), 0.5, dtype=np.float32), 1600, None, None)
+        recorder._auto_stop()
+        assert len(received[0]) > 3000
+        recorder.start()
+        assert stream.call_count == 2  # reopened, not reused

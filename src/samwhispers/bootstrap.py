@@ -112,13 +112,13 @@ def ensure_whisper_server(whisper_dir: Path) -> Path:
 
 
 def ensure_vad_model(models_dir: Path) -> Path:
-    """Download the silence-filter (Silero VAD) model into ``models_dir`` if missing."""
+    """Download the silence-filter (Silero VAD) model if missing or damaged."""
     import httpx
 
     from samwhispers.model_manifest import VAD_ARTIFACT, verify_file
 
     dest = models_dir / VAD_ARTIFACT.filename
-    if dest.exists():
+    if dest.exists() and verify_file(dest, VAD_ARTIFACT.sha256):
         return dest
     print("Downloading the silence filter (Silero VAD)...")
     models_dir.mkdir(parents=True, exist_ok=True)

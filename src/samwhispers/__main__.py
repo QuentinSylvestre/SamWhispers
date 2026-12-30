@@ -230,6 +230,8 @@ def _run_worker(args: argparse.Namespace) -> None:
         format="%(asctime)s %(levelname)-8s %(name)s: %(message)s",
         datefmt="%H:%M:%S",
     )
+    if not args.verbose:
+        logging.getLogger("httpx").setLevel(logging.WARNING)  # logs every request
 
     from samwhispers.app import SamWhispers
     from samwhispers.config import load_config

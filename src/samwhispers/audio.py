@@ -213,9 +213,14 @@ class AudioRecorder:
             timer.cancel()
 
         if stream is not None:
-            stream.stop()
-            if not keep:
-                stream.close()
+            try:
+                stream.stop()
+                if not keep:
+                    stream.close()
+            except Exception:  # e.g. unplugged: keep what was recorded
+                log.warning("Failed to stop the audio device", exc_info=True)
+                with self._lock:
+                    self._stream = None  # reopen it next time
 
         if self._error:
             log.warning("Audio errors occurred during recording, result may be partial")

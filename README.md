@@ -565,8 +565,10 @@ model built into whisper.cpp. There is nothing to configure.
 
 `samwhispers-setup` downloads the model (under 1 MB) next to your Whisper models.
 If it is missing or damaged, dictation works without the filter and the log says
-so; run `samwhispers-setup` again to install it. The filter only applies when
-SamWhispers starts whisper-server itself.
+so, with the download link. If you installed whisper.cpp by hand, download
+[ggml-silero-v6.2.0.bin](https://huggingface.co/ggml-org/whisper-vad/resolve/9ffd54a1e1ee413ddf265af9913beaf518d1639b/ggml-silero-v6.2.0.bin)
+into the folder of your Whisper model. The filter only applies when SamWhispers
+starts whisper-server itself.
 
 ## Filler Word Removal
 

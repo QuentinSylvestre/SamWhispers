@@ -34,8 +34,11 @@ class WhisperClient:
         self._language = language
         self._prompt: str = ""
         self._shutdown_event = shutdown_event
+        self._closed = False
         self._client = httpx.Client(
             base_url=server_url.rstrip("/"),
+            # Loading the certificates takes up to a second; plain http needs none
+            verify=server_url.startswith("https:"),
             timeout=httpx.Timeout(connect=5.0, read=120.0, write=10.0, pool=5.0),
         )
 
@@ -75,6 +78,7 @@ class WhisperClient:
                     "/inference",
                     files={"file": ("audio.wav", wav_bytes, "audio/wav")},
                     data=data,
+                    extensions={"trace": self._abort_if_closed},
                 )
                 if resp.status_code >= 500:
                     last_exc = httpx.HTTPStatusError(
@@ -121,5 +125,12 @@ class WhisperClient:
         except httpx.HTTPError:
             return False
 
+    def _abort_if_closed(self, event: str, info: object) -> None:
+        """Send nothing after close(), which can't interrupt a pending connect."""
+        if self._closed and event.endswith("send_request_headers.started"):
+            raise RuntimeError("Client closed")
+
     def close(self) -> None:
+        """Close, cancelling a request under way in another thread."""
+        self._closed = True
         self._client.close()

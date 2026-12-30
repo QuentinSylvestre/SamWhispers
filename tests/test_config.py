@@ -497,7 +497,6 @@ def test_snippet_config_roundtrip(tmp_path: Path) -> None:
 
 
 
-# --- VAD config tests ---
 
 
 @pytest.mark.parametrize("key", ["ctrl+foo", "", "insert", "ctrl+"])

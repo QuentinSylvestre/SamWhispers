@@ -73,11 +73,18 @@ def last_lines(text: str, width: int, measure: Callable[[str], int], n: int = _T
     """Wrap ``text`` to ``width`` and keep the last ``n`` lines, the newest words."""
     lines = [""]
     for word in text.split():
-        candidate = f"{lines[-1]} {word}".strip()
-        if lines[-1] and measure(candidate) > width:
-            lines.append(word)
-        else:
-            lines[-1] = candidate
+        line = f"{lines[-1]} {word}".strip()
+        if lines[-1] and measure(line) > width:
+            lines.append("")
+            line = word
+        while len(line) > 1 and measure(line) > width:  # e.g. Japanese has no spaces
+            fits = 1
+            while measure(line[: fits + 1]) <= width:
+                fits += 1
+            lines[-1] = line[:fits]
+            lines.append("")
+            line = line[fits:]
+        lines[-1] = line
     return "\n".join(lines[-n:])
 
 

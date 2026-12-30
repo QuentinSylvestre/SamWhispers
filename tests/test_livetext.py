@@ -119,3 +119,27 @@ def test_stop_drops_a_refresh_under_way() -> None:
     conn.close()
     server.close()
     assert shown == []
+
+
+def test_stop_while_connecting_sends_nothing() -> None:
+    server = socket.create_server(("127.0.0.1", 0))
+    server.settimeout(5)
+    connecting, go_on = threading.Event(), threading.Event()
+    connect = socket.create_connection
+
+    def slow_connect(*args: object, **kwargs: object) -> socket.socket:
+        connecting.set()
+        go_on.wait(5)
+        return connect(*args, **kwargs)  # type: ignore[arg-type]
+
+    live = _live(WhisperClient(f"http://127.0.0.1:{server.getsockname()[1]}"), [])
+    with patch("socket.create_connection", slow_connect):
+        live.start()
+        assert connecting.wait(5)
+        live.stop()
+        go_on.set()
+        conn, _ = server.accept()
+        conn.settimeout(5)
+        assert conn.recv(65536) == b""
+    conn.close()
+    server.close()
