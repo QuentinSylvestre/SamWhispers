@@ -115,8 +115,6 @@ def test_meta(client_and_sup: tuple[TestClient, FakeSupervisor, Path]) -> None:
     assert {"hold", "toggle"} <= set(meta["modes"])
     assert any(lang["code"] == "auto" for lang in meta["languages"])
     assert "openai" in meta["providers"]
-    assert {"chunked", "faster_whisper"} <= set(meta["stream_engines"])
-    assert {"preview", "progressive"} <= set(meta["stream_modes"])
 
 
 def test_status(client_and_sup: tuple[TestClient, FakeSupervisor, Path]) -> None:
@@ -190,7 +188,7 @@ def test_autostart_unsupported(client_and_sup: tuple[TestClient, FakeSupervisor,
 def test_models_endpoint(client_and_sup: tuple[TestClient, FakeSupervisor, Path]) -> None:
     client, _, _ = client_and_sup
     body = client.get("/api/models").json()
-    assert "whisper" in body and "faster_whisper" in body
+    assert "whisper" in body
     assert "base.en" in body["downloadable"]
 
 

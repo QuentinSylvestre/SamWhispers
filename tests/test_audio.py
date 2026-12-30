@@ -314,85 +314,11 @@ def test_concurrent_start_stop_no_crash() -> None:
     recorder.close()
 
 
-
-# --- trim_front tests ---
-
-
-def test_trim_front_full_frames() -> None:
-    """trim_front removes complete frames at boundaries."""
+def test_snapshot_returns_only_the_recent_part() -> None:
+    """A capped snapshot starts late but always reaches the newest sample."""
     recorder = AudioRecorder()
-    recorder._recording = True
-    from collections import deque
-    recorder._frames = deque([
-        np.ones(100, dtype=np.float32),
-        np.ones(200, dtype=np.float32),
-        np.ones(300, dtype=np.float32),
-    ])
-    result = recorder.trim_front(300)  # first two frames exactly
-    assert result == 300
-    assert len(recorder._frames) == 1
-    assert recorder._frames[0].size == 300
-
-
-def test_trim_front_partial_frame() -> None:
-    """trim_front slices a frame when n_samples falls mid-frame."""
-    recorder = AudioRecorder()
-    recorder._recording = True
-    from collections import deque
-    recorder._frames = deque([np.arange(100, dtype=np.float32)])
-    result = recorder.trim_front(30)
-    assert result == 30
-    assert len(recorder._frames) == 1
-    assert recorder._frames[0].size == 70
-    assert recorder._frames[0][0] == 30.0  # first remaining sample
-
-
-def test_trim_front_zero() -> None:
-    """trim_front(0) returns 0 and does nothing."""
-    recorder = AudioRecorder()
-    recorder._recording = True
-    from collections import deque
-    recorder._frames = deque([np.ones(100, dtype=np.float32)])
-    result = recorder.trim_front(0)
-    assert result == 0
-    assert recorder._frames[0].size == 100
-
-
-def test_trim_front_more_than_available() -> None:
-    """trim_front with n > buffer size returns actual samples available."""
-    recorder = AudioRecorder()
-    recorder._recording = True
-    from collections import deque
-    recorder._frames = deque([
-        np.ones(50, dtype=np.float32),
-        np.ones(50, dtype=np.float32),
-    ])
-    result = recorder.trim_front(999)
-    assert result == 100
-    assert len(recorder._frames) == 0
-
-
-def test_trim_front_not_recording() -> None:
-    """trim_front returns 0 when not recording."""
-    recorder = AudioRecorder()
-    recorder._recording = False
-    from collections import deque
-    recorder._frames = deque([np.ones(100, dtype=np.float32)])
-    result = recorder.trim_front(50)
-    assert result == 0
-    assert recorder._frames[0].size == 100  # unchanged
-
-
-def test_snapshot_after_trim() -> None:
-    """snapshot reflects buffer state after trim_front."""
-    recorder = AudioRecorder()
-    recorder._recording = True
-    from collections import deque
-    recorder._frames = deque([
-        np.ones(100, dtype=np.float32) * 1.0,
-        np.ones(100, dtype=np.float32) * 2.0,
-    ])
-    recorder.trim_front(100)  # remove first frame
-    snap = recorder.snapshot()
-    assert snap.size == 100
-    assert np.all(snap == 2.0)
+    recorder._frames.extend(np.full(100, i, dtype=np.float32) for i in range(5))
+    assert recorder.snapshot().size == 500
+    recent = recorder.snapshot(max_samples=150)
+    assert recent[0] == 3.0 and recent[-1] == 4.0
+    assert recent.size == 200

@@ -211,16 +211,6 @@ def test_shutdown_closes_all() -> None:
     app.cleanup.close.assert_called_once()
 
 
-def test_hotkey_rejected_while_streaming_finalizes() -> None:
-    """Streaming finalizes in place, so a new recording has to wait for it."""
-    app = _make_app()
-    app._stream_engine = MagicMock()
-    app._state = State.PROCESSING
-    app._on_record_start()
-    assert app._state == State.PROCESSING
-    app.recorder.start.assert_not_called()
-
-
 def test_cycle_language_changes_whisper_language() -> None:
     """Language cycling updates the whisper client language."""
     config = AppConfig()
@@ -352,13 +342,16 @@ def test_auto_stop_transitions_to_processing() -> None:
     assert app._work_queue.get_nowait() == wav_bytes
 
 
-def test_auto_stop_ignored_when_not_recording() -> None:
-    """on_auto_stop is ignored when not in RECORDING state."""
+def test_auto_stop_keeps_audio_when_key_is_released_meanwhile() -> None:
+    """Releasing the hotkey while the max-duration stop runs must not lose the audio."""
     app = _make_app()
-    app._state = State.IDLE
+    app._state = State.RECORDING
+    app.recorder.stop.return_value = b""  # the auto-stop already took the audio
+    app._on_record_stop()
     app._on_auto_stop(b"\x00" * 20000)
-    assert app._state == State.IDLE
-    assert app._work_queue.qsize() == 0
+    assert app._state == State.PROCESSING
+    assert app._pending == 2
+    assert [app._work_queue.get_nowait(), app._work_queue.get_nowait()] == [b"", b"\x00" * 20000]
 
 
 def test_startup_checks_fatal_when_managed_server_fails() -> None:

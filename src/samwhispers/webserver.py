@@ -23,7 +23,6 @@ from fastapi.staticfiles import StaticFiles
 
 from samwhispers.history import HistoryStore, default_db_path
 from samwhispers.webconfig import (
-    FASTER_WHISPER_MODELS,
     current_app_config,
     list_whisper_models,
     list_whisper_servers,
@@ -278,8 +277,6 @@ def create_app(
         from samwhispers.config import (
             _VALID_MODES,
             _VALID_PROVIDERS,
-            _VALID_STREAM_ENGINES,
-            _VALID_STREAM_MODES,
             _VALID_TRAILING,
             ACCENT_PROMPTS,
             LANGUAGE_NAMES,
@@ -287,17 +284,12 @@ def create_app(
         )
 
         languages = sorted(WHISPER_LANGUAGES, key=lambda c: (c != "auto", c))
-        import importlib.util
-
         return {
             "accent_prompts": ACCENT_PROMPTS,
             "languages": [{"code": c, "name": LANGUAGE_NAMES.get(c, c)} for c in languages],
             "modes": list(_VALID_MODES),
             "providers": list(_VALID_PROVIDERS),
             "trailing": list(_VALID_TRAILING),
-            "stream_engines": list(_VALID_STREAM_ENGINES),
-            "stream_modes": list(_VALID_STREAM_MODES),
-            "faster_whisper_available": importlib.util.find_spec("faster_whisper") is not None,
         }
 
     @app.get("/api/models")
@@ -326,7 +318,6 @@ def create_app(
         return {
             "whisper": whisper_list,
             "servers": list_whisper_servers(config_path),
-            "faster_whisper": FASTER_WHISPER_MODELS,
             "downloadable": WHISPER_CPP_MODELS,
             "downloaded": downloaded_names,
             "custom": custom_list,

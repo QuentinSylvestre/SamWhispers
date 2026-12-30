@@ -14,12 +14,11 @@ from typing import TYPE_CHECKING, Any
 
 if TYPE_CHECKING:
     from samwhispers.postprocess import SnippetExpander
-    from samwhispers.streaming import StreamingEngine, StreamingSession
 
 from samwhispers.audio import AudioRecorder, min_wav_size
 from samwhispers.cleanup import CleanupProvider
 from samwhispers.config import ACCENT_PROMPTS, AppConfig, LANGUAGE_NAMES
-from samwhispers.exceptions import ShutdownRequested, StreamingUnavailableError
+from samwhispers.exceptions import ShutdownRequested
 from samwhispers.history import HistoryStore
 from samwhispers.overlay import OverlayController
 from samwhispers.postprocess import TextPostprocessor
@@ -126,28 +125,6 @@ class SamWhispers:
                 self.history = HistoryStore(max_entries=config.history.max_entries)
             except Exception:
                 log.exception("Failed to open history store; history disabled")
-
-        # Streaming (continuous) transcription -- optional, off by default.
-        self._stream_engine: StreamingEngine | None = None
-        self._stream_session: StreamingSession | None = None
-        self._stream_thread: threading.Thread | None = None
-        self._stream_stop = threading.Event()
-        self._stream_injected_any = False
-        self._stream_disabled = False  # set True on StreamingUnavailableError
-        self._finalize_thread: threading.Thread | None = None
-        if config.streaming.enabled:
-            try:
-                from samwhispers.streaming import make_engine
-
-                self._stream_engine = make_engine(config.streaming, self.whisper)
-                log.info(
-                    "Streaming enabled: engine=%s, mode=%s",
-                    config.streaming.engine,
-                    config.streaming.output_mode,
-                )
-            except Exception:
-                log.exception("Failed to initialize streaming engine; using batch mode")
-                self._stream_engine = None
 
         # When launched by the supervisor (manage_server=False), the supervisor
         # owns whisper-server and the worker only connects to it.
@@ -297,24 +274,15 @@ class SamWhispers:
             self.overlay.set_state(state)
 
     def _on_record_start(self) -> None:
-        streaming = self._stream_engine is not None and not self._stream_disabled
         with self._lock:
             # A new recording may start while earlier ones are transcribed (they
-            # queue up). Streaming finalizes in place, so it still has to wait.
-            busy = self._state == State.RECORDING or (
-                self._state == State.PROCESSING and streaming
-            )
+            # queue up).
+            busy = self._state == State.RECORDING
             if not busy:
                 self._state = State.RECORDING
         if busy:
-            log.warning("Busy (%s), ignoring hotkey", self._state.value)
-            if self._state != State.RECORDING:
-                self.hotkey_listener.reset_toggle()
+            log.warning("Already recording, ignoring hotkey")
             return
-        # Join stale finalize thread from prior session before starting new stream
-        if self._finalize_thread is not None:
-            self._finalize_thread.join(timeout=2.0)
-            self._finalize_thread = None
         try:
             self.recorder.start()
         except Exception:
@@ -324,8 +292,6 @@ class SamWhispers:
             self.hotkey_listener.reset_toggle()
             return
         self._set_overlay("recording")
-        if self._stream_engine is not None and not self._stream_disabled:
-            self._start_stream()
         log.info("Recording...")
 
     def _on_record_stop(self) -> None:
@@ -333,13 +299,8 @@ class SamWhispers:
             if self._state != State.RECORDING:
                 return
             self._state = State.PROCESSING
-            has_stream = self._stream_session is not None
-            if not has_stream:
-                self._pending += 1
+            self._pending += 1
         self._set_overlay("processing")
-        if has_stream:
-            self._finalize_streaming(from_auto_stop=False)
-            return
         try:
             wav_bytes = self.recorder.stop()
         except Exception:
@@ -359,14 +320,15 @@ class SamWhispers:
             self._set_overlay("idle")
 
     def _on_auto_stop(self, wav_bytes: bytes) -> None:
-        """Handle max-duration or VAD auto-stop by processing the recorded audio."""
+        """Handle max-duration or VAD auto-stop by processing the recorded audio.
+
+        The recorder has already handed over the audio, so it is processed even
+        if the hotkey was released while the recorder was stopping.
+        """
         with self._lock:
-            if self._state != State.RECORDING:
-                return
-            self._state = State.PROCESSING
-            has_stream = self._stream_session is not None
-            if not has_stream:
-                self._pending += 1
+            if self._state in (State.RECORDING, State.IDLE):
+                self._state = State.PROCESSING
+            self._pending += 1
         self.hotkey_listener.reset_toggle()
         self._set_overlay("processing")
         # Determine stop reason for notification
@@ -375,235 +337,8 @@ class SamWhispers:
             notify("SamWhispers", "Recording stopped (silence detected)")
         else:
             notify("SamWhispers", "Recording stopped (max duration reached)")
-        if has_stream:
-            self._finalize_streaming(from_auto_stop=True, wav_bytes=wav_bytes)
-            return
         log.info("Auto-stop triggered, processing recorded audio")
         self._work_queue.put(wav_bytes)
-
-    # --- Streaming transcription ---------------------------------------
-
-    def _start_stream(self) -> None:
-        """Begin a streaming session and the periodic decode loop."""
-        from samwhispers.streaming import StreamingSession
-
-        assert self._stream_engine is not None
-        self._stream_stop.clear()
-        self._stream_injected_any = False
-        mode = self.config.streaming.output_mode
-        session = StreamingSession(
-            self._stream_engine,
-            self.config.audio.sample_rate,
-            window_seconds=self.config.streaming.window_seconds,
-            on_commit=self._inject_committed if mode == "progressive" else None,
-            on_preview=self._preview_text if mode == "preview" else None,
-            recorder=self.recorder,
-            min_words_after_sentence=self.config.streaming.min_words_after_sentence,
-            base_prompt=self._build_prompt(),
-        )
-        with self._lock:
-            self._stream_session = session
-        self._stream_thread = threading.Thread(
-            target=self._stream_loop, daemon=True, name="stream-loop"
-        )
-        self._stream_thread.start()
-
-    def _stream_loop(self) -> None:
-        interval = self.config.streaming.interval_seconds
-        consecutive_errors = 0
-        max_errors = 5
-        next_tick = time.monotonic() + interval
-        while not self._stream_stop.is_set():
-            # Deadline-based sleep to avoid drift
-            now = time.monotonic()
-            sleep_time = max(0.0, next_tick - now)
-            if self._stream_stop.wait(sleep_time):
-                break
-            next_tick = time.monotonic() + interval
-
-            with self._lock:
-                session = self._stream_session
-            if session is None:
-                return
-            try:
-                session.tick()
-                consecutive_errors = 0
-            except StreamingUnavailableError:
-                log.error(
-                    "Streaming unavailable: whisper server cannot provide word "
-                    "timestamps. Disabling streaming for this session and falling "
-                    "back to batch mode."
-                )
-                self._stream_disabled = True
-                with self._lock:
-                    self._stream_session = None
-                from samwhispers.notify import notify
-                notify(
-                    "SamWhispers",
-                    "Streaming disabled: timestamps unavailable. Using batch mode.",
-                )
-                return
-            except Exception:
-                consecutive_errors += 1
-                log.exception("Streaming tick failed (%d/%d)", consecutive_errors, max_errors)
-                if consecutive_errors >= max_errors:
-                    log.error("Streaming tick failed %d times consecutively, stopping loop", max_errors)
-                    return
-
-    def _finalize_streaming(self, from_auto_stop: bool, wav_bytes: bytes = b"") -> None:
-        """Stop the decode loop and run the final decode + output off-thread."""
-        self._stream_stop.set()
-        if self._stream_thread is not None:
-            self._stream_thread.join(timeout=5.0)
-            if self._stream_thread.is_alive():
-                log.warning("Stream loop thread did not stop within timeout")
-
-        with self._lock:
-            session = self._stream_session
-            self._stream_session = None
-
-        # If streaming was disabled (StreamingUnavailableError), fall back to batch
-        if self._stream_disabled:
-            if from_auto_stop:
-                batch_wav = wav_bytes
-            else:
-                batch_wav = self.recorder.stop()
-            self._work_queue.put(batch_wav)
-            return
-
-        if session is None:
-            return  # Already finalized by a concurrent call
-
-        # Cancel session to prevent any stale tick from running
-        session.cancel()
-
-        try:
-            if from_auto_stop:
-                from samwhispers.audio import wav_to_float32
-                final_audio = wav_to_float32(wav_bytes)
-            else:
-                final_audio = self.recorder.snapshot()
-                self.recorder.stop()
-        except Exception:
-            log.exception("Failed to prepare audio for finalize")
-            with self._lock:
-                if self._state == State.PROCESSING:
-                    self._state = State.IDLE
-            self._set_overlay("idle")
-            return
-
-        t = threading.Thread(
-            target=self._finalize_stream_worker,
-            args=(session, final_audio),
-            daemon=True,
-            name="stream-finalize",
-        )
-        self._finalize_thread = t
-        t.start()
-
-    def _finalize_stream_worker(self, session: StreamingSession, final_audio: Any) -> None:
-        try:
-            t0 = time.monotonic()
-            final_text = session.finalize(final_audio)
-            log.info("Streaming finalize took %.0fms", (time.monotonic() - t0) * 1000)
-            duration_ms = int(len(final_audio) / self.config.audio.sample_rate * 1000)
-
-            if self.config.streaming.output_mode == "preview":
-                self._inject_final_paragraph(final_text, duration_ms)
-            else:
-                # In progressive mode, store the committed words for history
-                # consistency (what was actually typed, not the re-decode)
-                committed_text = " ".join(session.agreement.committed)
-                self._finish_progressive(committed_text, duration_ms)
-        except Exception:
-            log.exception("Streaming finalize failed")
-        finally:
-            with self._lock:
-                if self._state == State.PROCESSING:
-                    self._state = State.IDLE
-            self._set_overlay("idle")
-            if self.overlay is not None:
-                self.overlay.set_preview("")
-
-    def _inject_final_paragraph(self, raw_text: str, duration_ms: int) -> None:
-        """Output mode A: clean/translate the full text and inject it once."""
-        text = self.postprocessor.normalize(raw_text)
-        if self._snippet_expander:
-            text = self._snippet_expander.expand(text)
-        text = self.cleanup.cleanup(text)
-        translated: str | None = None
-        inject_source = text
-        if self.config.translation.enabled:
-            translated = self.translator.translate(text)
-            inject_source = translated
-        final = self.postprocessor.finalize(inject_source)
-        log.info("Result: %d characters", len(final))
-        log.debug("Result text: %s", final)
-        if final.strip():
-            self.hotkey_listener.suppress()
-            try:
-                self.injector.inject(final)
-            finally:
-                self.hotkey_listener.resume()
-        self._store_history(text, translated, duration_ms)
-
-    def _finish_progressive(self, final_text: str, duration_ms: int) -> None:
-        """Output mode B: words were injected live; add trailing char and store."""
-        from samwhispers.config import _TRAILING_MAP
-
-        trail = _TRAILING_MAP.get(self.config.postprocess.trailing, "")
-        if trail:
-            self.hotkey_listener.suppress()
-            try:
-                self.injector.inject(trail)
-            finally:
-                self.hotkey_listener.resume()
-        self._store_history(final_text, None, duration_ms)
-
-    def _inject_committed(self, words: list[str]) -> None:
-        """Output mode B: inject newly-stabilized words into the active app."""
-        if not words:
-            return
-        from samwhispers.streaming import PUNCT_ONLY_RE
-
-        parts: list[str] = []
-        for word in words:
-            if not self._stream_injected_any:
-                # Very first word: no leading space
-                parts.append(word)
-                self._stream_injected_any = True
-            elif PUNCT_ONLY_RE.match(word):
-                # Punctuation-only token: no leading space
-                parts.append(word)
-            else:
-                parts.append(" " + word)
-
-        chunk = "".join(parts)
-        if not chunk:
-            return
-        self.hotkey_listener.suppress()
-        try:
-            self.injector.inject(chunk)
-        finally:
-            self.hotkey_listener.resume()
-
-    def _preview_text(self, text: str) -> None:
-        if self.overlay is not None:
-            self.overlay.set_preview(text)
-
-    def _store_history(self, text: str, translated: str | None, duration_ms: int) -> None:
-        if self.history is None:
-            return
-        try:
-            self.history.add(
-                text,
-                language=self.whisper.language,
-                duration_ms=duration_ms,
-                cleanup_used=self.config.cleanup.enabled,
-                translated_text=translated,
-            )
-        except Exception:
-            log.exception("Failed to write transcription history")
 
     def _process_loop(self) -> None:
         """Worker thread: dequeue WAV bytes, transcribe, cleanup, inject."""
@@ -837,13 +572,6 @@ class SamWhispers:
         """Stop all components, close resources."""
         log.info("Shutting down...")
         self._shutdown_event.set()
-        self._stream_stop.set()
-        if self._stream_thread is not None and self._stream_thread.is_alive():
-            self._stream_thread.join(timeout=2.0)
-        if self._finalize_thread is not None and self._finalize_thread.is_alive():
-            self._finalize_thread.join(timeout=5.0)
-        if self._stream_engine is not None:
-            self._stream_engine.close()
         self.hotkey_listener.stop()
         self.recorder.close()
         if self._server_manager:

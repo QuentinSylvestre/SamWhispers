@@ -25,23 +25,6 @@ SECRET_PATHS = (
     ("cleanup", "anthropic", "api_key"),
 )
 
-# Standard faster-whisper model names (downloaded on first use).
-FASTER_WHISPER_MODELS = [
-    "tiny.en",
-    "tiny",
-    "base.en",
-    "base",
-    "small.en",
-    "small",
-    "medium.en",
-    "medium",
-    "large-v3",
-    "distil-small.en",
-    "distil-medium.en",
-    "distil-large-v3",
-]
-
-
 # Where the README has users put each whisper-server build, relative to the project.
 _SERVER_BUILDS = (
     "tools/whisper.cpp/build/bin/whisper-server",
@@ -213,7 +196,6 @@ def to_toml_dict(config: AppConfig) -> dict[str, Any]:
         "history": asdict(config.history),
         "translation": asdict(config.translation),
         "overlay": asdict(config.overlay),
-        "streaming": asdict(config.streaming),
     }
 
     vocab: dict[str, Any] = {"words": list(config.vocabulary.words)}

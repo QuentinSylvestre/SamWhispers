@@ -162,7 +162,6 @@ button.primary:disabled { opacity: .5; cursor: default; }
       <a class="nav-item" href="#output" data-page="output"><span class="nav-icon">⎘</span>Output &amp; text</a>
       <a class="nav-item" href="#snippets" data-page="snippets"><span class="nav-icon">✂</span>Snippets</a>
       <a class="nav-item" href="#vad" data-page="vad"><span class="nav-icon">◉</span>VAD</a>
-      <a class="nav-item" href="#streaming" data-page="streaming"><span class="nav-icon">⟳</span>Streaming</a>
     </div>
     <div class="nav-group">
       <div class="nav-group-label">Data</div>
@@ -337,35 +336,6 @@ button.primary:disabled { opacity: .5; cursor: default; }
 
   <div class="savebar">
     <button class="primary" id="btnSave4">Save</button>
-    <span class="hint">The worker restarts automatically when a change requires it.</span>
-  </div>
-</div>
-
-<!-- Streaming -->
-<div class="page" id="page-streaming">
-  <h2 class="page-title">Streaming</h2>
-  <p class="page-desc">Continuous transcription that updates while you speak.</p>
-
-  <div class="card">
-    <h3>Streaming transcription</h3>
-    <div class="field"><label>Enabled</label><input type="checkbox" data-path="streaming.enabled" data-type="bool" /></div>
-    <div class="hint">Transcribes continuously instead of batch-at-the-end</div>
-    <div class="field" data-show-when="streaming.enabled=true"><label>Engine</label><select data-path="streaming.engine" data-meta="stream_engines"></select></div>
-    <div class="field" data-show-when="streaming.enabled=true"><label>Output mode</label><select data-path="streaming.output_mode" data-meta="stream_modes"></select></div>
-    <div class="hint">Preview = live overlay, inject final. Progressive = type as you speak.</div>
-    <div class="field" data-show-when="streaming.enabled=true"><label>Re-decode interval (s)</label><input type="number" step="any" data-path="streaming.interval_seconds" data-type="number" /></div>
-    <div class="field" data-show-when="streaming.enabled=true&streaming.engine=faster_whisper"><label>faster-whisper model</label>
-      <div class="stack">
-        <select data-fill="streaming.model" data-models="faster_whisper"></select>
-        <input type="text" data-path="streaming.model" placeholder="model name or path" />
-      </div>
-    </div>
-    <div class="field" data-show-when="streaming.enabled=true&streaming.engine=faster_whisper"><label>Compute type</label><input type="text" data-path="streaming.compute_type" /></div>
-    <div class="hint" data-show-when="streaming.enabled=true&streaming.engine=faster_whisper">e.g. int8, int8_float16, float16</div>
-  </div>
-
-  <div class="savebar">
-    <button class="primary" id="btnSave5">Save</button>
     <span class="hint">The worker restarts automatically when a change requires it.</span>
   </div>
 </div>
@@ -678,7 +648,7 @@ function populateModelSelect(el) {
 
 async function loadModels() {
   try { state.models = await api("GET", "/api/models"); }
-  catch (_) { state.models = { whisper: [], faster_whisper: [], downloadable: [], downloaded: [] }; }
+  catch (_) { state.models = { whisper: [], downloadable: [], downloaded: [] }; }
   // Derive downloaded list from file names if server doesn't provide it
   if (!state.models.downloaded) {
     state.models.downloaded = (state.models.downloadable || []).filter(name =>
@@ -1266,18 +1236,6 @@ document.addEventListener("visibilitychange", () => {
 
 setInterval(() => { if (document.getElementById('page-logs').classList.contains('active') && !document.hidden) loadLogs(); }, 5000);
 
-// #5 Grey out faster_whisper when unavailable
-async function checkFasterWhisperAvailable() {
-  try {
-    const meta = await api("GET", "/api/meta");
-    if (meta.faster_whisper_available === false) {
-      for (const opt of document.querySelectorAll('select[data-path="streaming.engine"] option')) {
-        if (opt.value === "faster_whisper") { opt.textContent = "faster_whisper (not installed)"; opt.disabled = true; }
-      }
-    }
-  } catch (_) {}
-}
-
 // #10 Bulk delete for history
 function addBulkDeleteUI() {
   const bar = document.querySelector("#page-history .histbar");
@@ -1332,8 +1290,6 @@ function updateDirtyState() {
   }
 }
 
-// Check faster_whisper availability after models load
-checkFasterWhisperAvailable();
 </script>
 </body>
 </html>

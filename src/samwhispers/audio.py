@@ -17,15 +17,6 @@ import numpy as np
 log = logging.getLogger("samwhispers")
 
 
-def wav_to_float32(wav_bytes: bytes) -> np.ndarray:
-    """Decode mono 16-bit PCM WAV bytes back to a float32 array (inverse of below)."""
-    if not wav_bytes:
-        return np.zeros(0, dtype=np.float32)
-    with wave.open(io.BytesIO(wav_bytes), "rb") as wf:
-        raw = wf.readframes(wf.getnframes())
-    return np.frombuffer(raw, dtype=np.int16).astype(np.float32) / 32767.0
-
-
 def compute_level(samples: np.ndarray, gain: float = 2.5) -> float:
     """Normalized 0..1 loudness for the on-screen meter.
 
@@ -271,7 +262,7 @@ class AudioRecorder:
         return wav
 
     def snapshot(self, max_samples: int = 0) -> np.ndarray:
-        """Return a copy of the audio captured so far (for streaming decode).
+        """Return a copy of the audio captured so far (for the live text).
 
         If ``max_samples`` > 0, only return the last N samples (avoids
         concatenating the full recording when only a window is needed).
@@ -293,23 +284,6 @@ class AudioRecorder:
                 frames.reverse()
         # Concatenate outside the lock to avoid blocking the audio callback
         return np.concatenate(frames)
-
-    def trim_front(self, n_samples: int) -> int:
-        """Discard the first n_samples from the buffer. Returns actual samples trimmed."""
-        with self._lock:
-            if not self._recording or n_samples <= 0:
-                return 0
-            trimmed = 0
-            while self._frames and trimmed < n_samples:
-                frame = self._frames[0]
-                if trimmed + frame.size <= n_samples:
-                    self._frames.popleft()
-                    trimmed += frame.size
-                else:
-                    cut = n_samples - trimmed
-                    self._frames[0] = frame[cut:]
-                    trimmed = n_samples
-            return trimmed
 
     def is_recording(self) -> bool:
         with self._lock:
