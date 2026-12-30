@@ -74,16 +74,6 @@ class SamWhispers:
             keep_stream_open=config.audio.keep_stream_open,
             on_auto_stop=self._on_auto_stop,
             on_level=self._emit_level,
-            silence_threshold=(
-                config.vad.silence_threshold
-                if config.vad.enabled and config.hotkey.mode == "toggle"
-                else 0.0
-            ),
-            silence_duration=(
-                config.vad.silence_duration
-                if config.vad.enabled and config.hotkey.mode == "toggle"
-                else 0.0
-            ),
         )
         self.whisper = WhisperClient(
             server_url=config.whisper.server_url,
@@ -130,7 +120,7 @@ class SamWhispers:
         # owns whisper-server and the worker only connects to it.
         self._server_manager: WhisperServerManager | None = None
         if config.whisper.managed and manage_server:
-            self._server_manager = WhisperServerManager(config.whisper, vad_config=config.vad)
+            self._server_manager = WhisperServerManager(config.whisper)
 
         # Language cycle params (only when multiple languages configured)
         lang_key = config.hotkey.language_key if len(self._languages) > 1 else None
@@ -320,7 +310,7 @@ class SamWhispers:
             self._set_overlay("idle")
 
     def _on_auto_stop(self, wav_bytes: bytes) -> None:
-        """Handle max-duration or VAD auto-stop by processing the recorded audio.
+        """Handle the max-duration auto-stop by processing the recorded audio.
 
         The recorder has already handed over the audio, so it is processed even
         if the hotkey was released while the recorder was stopping.
@@ -331,12 +321,9 @@ class SamWhispers:
             self._pending += 1
         self.hotkey_listener.reset_toggle()
         self._set_overlay("processing")
-        # Determine stop reason for notification
         from samwhispers.notify import notify
-        if self.recorder._vad_fired:
-            notify("SamWhispers", "Recording stopped (silence detected)")
-        else:
-            notify("SamWhispers", "Recording stopped (max duration reached)")
+
+        notify("SamWhispers", "Recording stopped (max duration reached)")
         log.info("Auto-stop triggered, processing recorded audio")
         self._work_queue.put(wav_bytes)
 

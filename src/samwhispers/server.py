@@ -12,7 +12,8 @@ from pathlib import Path
 from urllib.parse import urlparse
 
 from samwhispers.childjob import tie_to_parent
-from samwhispers.config import VadConfig, WhisperConfig
+from samwhispers.config import WhisperConfig
+from samwhispers.model_manifest import VAD_ARTIFACT, verify_file
 from samwhispers.transcribe import WhisperClient
 
 log = logging.getLogger("samwhispers")
@@ -41,12 +42,33 @@ def _resolve_server_bin(raw_path: str) -> str:
     return str(p.resolve())
 
 
+def _find_silence_model(models_dir: Path) -> Path | None:
+    """The silence-filter model next to the speech model, if it is usable.
+
+    With it, whisper-server only decodes the parts that contain speech, so
+    silence and background noise no longer turn into made-up sentences. It is
+    optional: dictation must work without it, and a damaged file would make
+    every request fail, hence the checksum.
+    """
+    path = models_dir / VAD_ARTIFACT.filename
+    if not path.is_file():
+        log.info(
+            "Silence filter off: %s not found. Run samwhispers-setup, or download %s there.",
+            path,
+            VAD_ARTIFACT.url,
+        )
+        return None
+    if not verify_file(path, VAD_ARTIFACT.sha256):
+        log.warning("Silence filter off: %s is damaged. Delete it and download it again.", path)
+        return None
+    return path
+
+
 class WhisperServerManager:
     """Spawn, monitor, and restart whisper-server."""
 
-    def __init__(self, config: WhisperConfig, vad_config: VadConfig | None = None) -> None:
+    def __init__(self, config: WhisperConfig) -> None:
         self._config = config
-        self._vad = vad_config
         self._proc: subprocess.Popen[bytes] | None = None
         self._stderr_lines: list[str] = []
         self._stderr_thread: threading.Thread | None = None
@@ -73,6 +95,7 @@ class WhisperServerManager:
 
         self._bin = _resolve_server_bin(config.server_bin)
         self._model = str(Path(config.model_path).resolve())
+        self._silence_model = _find_silence_model(Path(self._model).parent)
 
         atexit.register(self.stop)
 
@@ -81,26 +104,24 @@ class WhisperServerManager:
             self._bin, "-m", self._model, "--host", self._host, "--port", self._port,
             "-sns",
         ]
-        if self._vad and self._vad.enabled and self._vad.model_path:
-            cmd.extend(["--vad", "-vm", str(Path(self._vad.model_path).resolve())])
-            cmd.extend(["-vt", str(self._vad.threshold)])
-            if self._vad.min_speech_duration_ms != 250:
-                cmd.extend(["-vspd", str(self._vad.min_speech_duration_ms)])
-            if self._vad.min_silence_duration_ms != 100:
-                cmd.extend(["-vsd", str(self._vad.min_silence_duration_ms)])
-            if self._vad.max_speech_duration_s > 0:
-                cmd.extend(["-vmsd", str(self._vad.max_speech_duration_s)])
-            if self._vad.speech_pad_ms != 30:
-                cmd.extend(["-vp", str(self._vad.speech_pad_ms)])
-            if self._vad.samples_overlap != 0.1:
-                cmd.extend(["-vo", str(self._vad.samples_overlap)])
+        if self._silence_model is not None:
+            cmd.extend(["--vad", "-vm", str(self._silence_model)])
         return cmd
 
     def start(self) -> None:
         """Spawn whisper-server and block until it passes health check."""
         self._stop_event.clear()
         self._spawn()
-        self._wait_ready()
+        try:
+            self._wait_ready()
+        except RuntimeError:
+            if self._silence_model is None:
+                raise
+            # e.g. a whisper-server build from before it had the silence filter
+            log.warning("whisper-server did not start; retrying without the silence filter")
+            self._silence_model = None
+            self._spawn()
+            self._wait_ready()
         self._monitor_thread = threading.Thread(target=self._monitor_loop, daemon=True)
         self._monitor_thread.start()
 

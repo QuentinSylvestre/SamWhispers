@@ -19,8 +19,6 @@ from samwhispers.models import WHISPER_CPP_MODELS, ModelDownloader
 from samwhispers.webconfig import resolve_config_path
 
 _WHISPER_REPO = "https://github.com/ggerganov/whisper.cpp.git"
-_VAD_MODEL_URL = "https://huggingface.co/ggml-org/whisper-vad/resolve/main/ggml-silero-v6.2.0.bin"
-_VAD_MODEL_NAME = "ggml-silero-v6.2.0.bin"
 
 
 def _paths() -> tuple[Path, Path, Path]:
@@ -113,46 +111,37 @@ def ensure_whisper_server(whisper_dir: Path) -> Path:
     return build_whisper_from_source(whisper_dir)
 
 
-_vad_download_lock = __import__("threading").Lock()
-
-
 def ensure_vad_model(models_dir: Path) -> Path:
-    """Download the Silero VAD model into ``models_dir`` if missing."""
+    """Download the silence-filter (Silero VAD) model into ``models_dir`` if missing."""
     import httpx
 
     from samwhispers.model_manifest import VAD_ARTIFACT, verify_file
 
-    dest = models_dir / _VAD_MODEL_NAME
+    dest = models_dir / VAD_ARTIFACT.filename
     if dest.exists():
         return dest
-    if not _vad_download_lock.acquire(blocking=False):
-        raise RuntimeError("VAD download already in progress")
+    print("Downloading the silence filter (Silero VAD)...")
+    models_dir.mkdir(parents=True, exist_ok=True)
+    tmp = dest.with_name(dest.name + ".part")
     try:
-        print("Downloading VAD model (Silero v6.2.0)...")
-        models_dir.mkdir(parents=True, exist_ok=True)
-        tmp = dest.with_name(dest.name + ".part")
-        try:
-            timeout = httpx.Timeout(connect=15.0, read=120.0, write=30.0, pool=15.0)
-            with httpx.Client(follow_redirects=True, timeout=timeout) as client:
-                with client.stream("GET", VAD_ARTIFACT.url) as resp:
-                    resp.raise_for_status()
-                    with open(tmp, "wb") as f:
-                        for chunk in resp.iter_bytes(1 << 20):
-                            f.write(chunk)
-            if not verify_file(tmp, VAD_ARTIFACT.sha256):
-                tmp.unlink(missing_ok=True)
-                raise RuntimeError(
-                    f"VAD model hash mismatch: file does not match expected SHA256 "
-                    f"({VAD_ARTIFACT.sha256})"
-                )
-            tmp.replace(dest)
-            print(f"  VAD model: {dest}")
-            return dest
-        except BaseException:
-            tmp.unlink(missing_ok=True)
-            raise
-    finally:
-        _vad_download_lock.release()
+        timeout = httpx.Timeout(connect=15.0, read=120.0, write=30.0, pool=15.0)
+        with httpx.Client(follow_redirects=True, timeout=timeout) as client:
+            with client.stream("GET", VAD_ARTIFACT.url) as resp:
+                resp.raise_for_status()
+                with open(tmp, "wb") as f:
+                    for chunk in resp.iter_bytes(1 << 20):
+                        f.write(chunk)
+        if not verify_file(tmp, VAD_ARTIFACT.sha256):
+            raise RuntimeError(
+                f"VAD model hash mismatch: file does not match expected SHA256 "
+                f"({VAD_ARTIFACT.sha256})"
+            )
+        tmp.replace(dest)
+        print(f"  Silence filter: {dest}")
+        return dest
+    except BaseException:
+        tmp.unlink(missing_ok=True)
+        raise
 
 
 def main() -> None:
@@ -169,13 +158,17 @@ def main() -> None:
     whisper_dir, models_dir, config_path = _paths()
     server_bin = ensure_whisper_server(whisper_dir)
     model_path = ensure_model(args.model, models_dir)
-    vad_path = ensure_vad_model(models_dir)
+    vad_path: Path | None = None
+    try:
+        vad_path = ensure_vad_model(models_dir)
+    except Exception as exc:  # optional: dictation works without it
+        print(f"  Silence filter not installed ({exc}); run samwhispers-setup again to retry.")
     wrote = write_config(config_path, server_bin, model_path, force=args.force_config)
 
     print("\nSetup complete.")
     print(f"  whisper-server: {server_bin}")
     print(f"  model:          {model_path}")
-    print(f"  VAD model:      {vad_path}")
+    print(f"  silence filter: {vad_path or 'not installed'}")
     print(f"  config:         {config_path}" + ("" if wrote else " (kept existing)"))
     print("\nNext:")
     print("  samwhispers-supervisor       # run now (tray + web UI)")

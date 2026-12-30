@@ -188,20 +188,6 @@ def _whisper_server_changed(old: Any, new: Any) -> bool:
     return any(getattr(old, f) != getattr(new, f) for f in fields)
 
 
-def _vad_server_changed(old: Any, new: Any) -> bool:
-    """Server-side VAD fields that require whisper-server restart."""
-    return bool(
-        old.enabled != new.enabled
-        or old.model_path != new.model_path
-        or old.threshold != new.threshold
-        or old.min_speech_duration_ms != new.min_speech_duration_ms
-        or old.min_silence_duration_ms != new.min_silence_duration_ms
-        or old.max_speech_duration_s != new.max_speech_duration_s
-        or old.speech_pad_ms != new.speech_pad_ms
-        or old.samples_overlap != new.samples_overlap
-    )
-
-
 def create_app(
     supervisor: WorkerSupervisor | None = None,
     config_path: str | Path | None = None,
@@ -367,33 +353,6 @@ def create_app(
         except FileNotFoundError as exc:
             raise HTTPException(status_code=404, detail=str(exc)) from exc
         return {"deleted": True, "path": str(deleted)}
-
-    @app.delete("/api/vad")
-    async def delete_vad_model(request: Request) -> dict[str, Any]:
-        cfg = current_app_config(config_path)
-        # Guard: block deletion if VAD is enabled and path matches
-        models_dir = Path(cfg.whisper.model_path).parent
-        vad_path = models_dir / "ggml-silero-v6.2.0.bin"
-        if cfg.vad.enabled and Path(cfg.vad.model_path).resolve() == vad_path.resolve():
-            raise HTTPException(
-                status_code=409,
-                detail="Cannot delete active VAD model. Disable VAD or clear the path first.",
-            )
-        if not vad_path.is_file():
-            raise HTTPException(status_code=404, detail="VAD model not found")
-        vad_path.unlink()
-        return {"deleted": True, "path": str(vad_path)}
-
-    @app.post("/api/vad/download")
-    def download_vad_model() -> dict[str, Any]:
-        from samwhispers.bootstrap import ensure_vad_model
-
-        models_dir = Path(current_app_config(config_path).whisper.model_path).parent
-        try:
-            path = ensure_vad_model(models_dir)
-        except Exception as exc:
-            raise HTTPException(status_code=500, detail=str(exc)) from exc
-        return {"downloaded": True, "path": str(path)}
 
     @app.get("/api/models/discover")
     async def discover_models() -> Any:
@@ -618,10 +577,7 @@ def create_app(
         restarted = False
         whisper_restarted = False
         if supervisor is not None and requires_restart(old_cfg, new_cfg):
-            whisper_restarted = (
-                _whisper_server_changed(old_cfg.whisper, new_cfg.whisper)
-                or _vad_server_changed(old_cfg.vad, new_cfg.vad)
-            )
+            whisper_restarted = _whisper_server_changed(old_cfg.whisper, new_cfg.whisper)
             supervisor.apply_config_change(restart_whisper=whisper_restarted)
             restarted = True
         return {

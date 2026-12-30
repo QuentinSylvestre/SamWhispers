@@ -10,6 +10,7 @@ from unittest.mock import MagicMock, patch
 import pytest
 
 from samwhispers.config import WhisperConfig
+from samwhispers.model_manifest import VAD_ARTIFACT
 from samwhispers.server import WhisperServerManager, _resolve_server_bin
 
 
@@ -136,66 +137,39 @@ def test_start_happy_path() -> None:
 
 
 
-# --- VAD flag tests ---
+# --- Silence filter ---
 
 
-def test_build_cmd_without_vad() -> None:
-    """_build_cmd without VAD produces base flags only."""
-    config = _make_config()
+def _manager_with_filter_file(tmp_path: Path, content: bytes | None) -> WhisperServerManager:
+    if content is not None:
+        (tmp_path / VAD_ARTIFACT.filename).write_bytes(content)
     with patch("samwhispers.server.atexit"):
-        mgr = WhisperServerManager(config)
-    cmd = mgr._build_cmd()
-    assert "--vad" not in cmd
-    assert "-vm" not in cmd
+        return WhisperServerManager(_make_config(model_path=str(tmp_path / "model.bin")))
 
 
-def test_build_cmd_with_vad_enabled(tmp_path: Path) -> None:
-    """_build_cmd with VAD enabled produces correct flags."""
-    from samwhispers.config import VadConfig
-
-    model_file = tmp_path / "vad.bin"
-    model_file.write_bytes(b"fake")
-    vad = VadConfig(enabled=True, model_path=str(model_file), threshold=0.6)
-    config = _make_config()
-    with patch("samwhispers.server.atexit"):
-        mgr = WhisperServerManager(config, vad_config=vad)
-    cmd = mgr._build_cmd()
-    assert "--vad" in cmd
-    assert "-vm" in cmd
-    assert "-vt" in cmd
-    vt_idx = cmd.index("-vt")
-    assert cmd[vt_idx + 1] == "0.6"
+def test_silence_filter_is_used_when_its_model_is_present(tmp_path: Path) -> None:
+    with patch("samwhispers.server.verify_file", return_value=True):
+        cmd = _manager_with_filter_file(tmp_path, b"model")._build_cmd()
+    assert cmd[cmd.index("--vad") + 1 :] == ["-vm", str(tmp_path / VAD_ARTIFACT.filename)]
 
 
-def test_build_cmd_vad_non_default_flags(tmp_path: Path) -> None:
-    """_build_cmd with non-default VAD fields includes those flags."""
-    from samwhispers.config import VadConfig
-
-    model_file = tmp_path / "vad.bin"
-    model_file.write_bytes(b"fake")
-    vad = VadConfig(
-        enabled=True,
-        model_path=str(model_file),
-        min_speech_duration_ms=500,
-        speech_pad_ms=50,
-    )
-    config = _make_config()
-    with patch("samwhispers.server.atexit"):
-        mgr = WhisperServerManager(config, vad_config=vad)
-    cmd = mgr._build_cmd()
-    assert "-vspd" in cmd
-    assert "500" in cmd
-    assert "-vp" in cmd
-    assert "50" in cmd
+@pytest.mark.parametrize("content", [None, b"half a download"])
+def test_silence_filter_is_skipped_without_a_good_model(
+    tmp_path: Path, content: bytes | None
+) -> None:
+    """A missing or damaged filter model must never stop dictation."""
+    assert "--vad" not in _manager_with_filter_file(tmp_path, content)._build_cmd()
 
 
-def test_build_cmd_vad_disabled_no_flags(tmp_path: Path) -> None:
-    """_build_cmd with VAD disabled produces no VAD flags."""
-    from samwhispers.config import VadConfig
-
-    vad = VadConfig(enabled=False, model_path="/fake/vad.bin")
-    config = _make_config()
-    with patch("samwhispers.server.atexit"):
-        mgr = WhisperServerManager(config, vad_config=vad)
-    cmd = mgr._build_cmd()
-    assert "--vad" not in cmd
+def test_start_retries_without_the_silence_filter(tmp_path: Path) -> None:
+    """An old whisper-server build that doesn't know --vad exits at once."""
+    with patch("samwhispers.server.verify_file", return_value=True):
+        mgr = _manager_with_filter_file(tmp_path, b"model")
+    commands: list[list[str]] = []
+    with (
+        patch.object(mgr, "_spawn", side_effect=lambda: commands.append(mgr._build_cmd())),
+        patch.object(mgr, "_wait_ready", side_effect=[RuntimeError("exited"), None]),
+    ):
+        mgr.start()
+    mgr.stop()
+    assert ["--vad" in cmd for cmd in commands] == [True, False]

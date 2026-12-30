@@ -15,6 +15,7 @@ from pathlib import Path
 from typing import Any
 
 from samwhispers.config import AppConfig, build_config, find_config
+from samwhispers.model_manifest import VAD_ARTIFACT
 
 log = logging.getLogger("samwhispers.web")
 
@@ -71,6 +72,8 @@ def list_whisper_models(config_path: Path | str | None = None) -> list[dict[str,
         try:
             if directory.is_dir():
                 for f in sorted(directory.glob("*.bin")):
+                    if f.name == VAD_ARTIFACT.filename:
+                        continue  # the silence filter, not a speech model
                     found[str(f.resolve())] = f.name
         except OSError:
             continue
@@ -208,7 +211,6 @@ def to_toml_dict(config: AppConfig) -> dict[str, Any]:
         "bias_recognition": config.snippets.bias_recognition,
         "items": dict(config.snippets.items),
     }
-    data["vad"] = asdict(config.vad)
     return data
 
 

@@ -53,8 +53,6 @@ class AudioRecorder:
         max_duration: float = 300.0,
         on_auto_stop: Callable[[bytes], None] | None = None,
         on_level: Callable[[float], None] | None = None,
-        silence_threshold: float = 0.0,
-        silence_duration: float = 0.0,
         keep_stream_open: bool = True,
     ) -> None:
         self._sample_rate = sample_rate
@@ -72,11 +70,6 @@ class AudioRecorder:
         self._error: bool = False
         self._keep_stream_open = keep_stream_open
         self._closed = False
-        # Client-side VAD
-        self._silence_threshold = silence_threshold
-        self._silence_duration = silence_duration
-        self._silence_start: float | None = None
-        self._vad_fired = False
 
     def _callback(self, indata: np.ndarray, frames: int, time_info: object, status: object) -> None:
         if status:
@@ -93,30 +86,6 @@ class AudioRecorder:
                 self._on_level(compute_level(indata[:, 0]))
             except Exception:
                 log.debug("Level callback failed", exc_info=True)
-        # Client-side VAD: track silence duration (toggle mode only)
-        if recording and self._silence_threshold > 0 and self._silence_duration > 0:
-            level = compute_level(indata[:, 0])
-            if level < self._silence_threshold:
-                if self._silence_start is None:
-                    self._silence_start = time.monotonic()
-                elif (
-                    time.monotonic() - self._silence_start >= self._silence_duration
-                    and not self._vad_fired
-                ):
-                    self._vad_fired = True
-                    # Defer stop to avoid deadlock (callback holds _lock)
-                    threading.Timer(0, self._trigger_vad_stop).start()
-            else:
-                self._silence_start = None
-
-    def _trigger_vad_stop(self) -> None:
-        """Cancel max-duration timer and auto-stop after silence detection."""
-        timer = self._timer
-        if timer:
-            timer.cancel()
-            self._timer = None
-        log.info("Silence detected (%.1fs), auto-stopping", self._silence_duration)
-        self._auto_stop()
 
     def warm(self) -> None:
         """Pre-open the audio stream so the first recording starts instantly."""
@@ -151,8 +120,6 @@ class AudioRecorder:
             if self._recording or self._closed:
                 return
             self._frames = deque()
-            self._vad_fired = False
-            self._silence_start = None
 
             # Try warm restart (stream kept open from previous recording)
             if self._stream is not None:
