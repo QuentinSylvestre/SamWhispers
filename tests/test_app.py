@@ -671,3 +671,41 @@ def test_disabled_snippets_do_not_bias_recognition() -> None:
     app = _make_app_with_snippets()
     app.config.snippets.enabled = False
     assert "sig" not in app._build_prompt()
+
+
+# --- Live text ---
+
+
+def test_live_text_is_off_by_default() -> None:
+    app = _make_app()
+    app.overlay = MagicMock()
+    with patch("samwhispers.app.LiveText") as live:
+        app._on_record_start()
+    live.assert_not_called()
+
+
+def test_live_text_stops_before_the_final_transcription_is_queued() -> None:
+    """The final pass has priority: the refresh is cancelled first."""
+    app = _make_app()
+    app.overlay = MagicMock()
+    app.config.overlay.live_text = True
+    app.recorder.stop.return_value = b"wav"
+    with patch("samwhispers.app.LiveText") as live:
+        live.return_value.stop.side_effect = lambda: queued.append(app._work_queue.qsize())
+        queued: list[int] = []
+        app._on_record_start()
+        live.return_value.start.assert_called_once()
+        app._on_record_stop()
+    assert queued == [0]
+    assert app._work_queue.qsize() == 1
+
+
+def test_live_text_never_reaches_the_document() -> None:
+    app = _make_app()
+    app.overlay = MagicMock()
+    app.config.overlay.live_text = True
+    with patch("samwhispers.app.LiveText") as live:
+        app._on_record_start()
+        live.call_args.kwargs["show"]("um, rough\n words")
+    app.overlay.set_preview.assert_called_with("rough words")
+    app.injector.inject.assert_not_called()

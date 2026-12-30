@@ -343,6 +343,7 @@ class OverlayConfig:
     # Floating on-screen indicator: animated bars while recording, a spinner
     # while transcribing. Needs a display; silently disabled without one.
     enabled: bool = True
+    live_text: bool = False  # also show the text while speaking
 
 
 @dataclass

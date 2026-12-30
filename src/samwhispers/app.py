@@ -20,6 +20,7 @@ from samwhispers.cleanup import CleanupProvider
 from samwhispers.config import ACCENT_PROMPTS, BUILTIN_FILLERS, AppConfig, LANGUAGE_NAMES
 from samwhispers.exceptions import ShutdownRequested
 from samwhispers.history import HistoryStore
+from samwhispers.livetext import LiveText
 from samwhispers.overlay import OverlayController
 from samwhispers.postprocess import TextPostprocessor
 from samwhispers.server import WhisperServerManager
@@ -104,6 +105,7 @@ class SamWhispers:
             self._snippet_expander = SnippetExpander(config.snippets.items)
 
         self.whisper.prompt = self._build_prompt()
+        self._live_text: LiveText | None = None
 
         self.history: HistoryStore | None = None
         if config.history.enabled:
@@ -277,7 +279,29 @@ class SamWhispers:
             self.hotkey_listener.reset_toggle()
             return
         self._set_overlay("recording")
+        self._start_live_text()
         log.info("Recording...")
+
+    def _start_live_text(self) -> None:
+        if self.overlay is None or not self.config.overlay.live_text:
+            return
+        overlay = self.overlay
+        overlay.set_preview("")
+        client = WhisperClient(self.config.whisper.server_url, self.whisper.language)
+        client.prompt = self.whisper.prompt
+        self._live_text = LiveText(
+            self.recorder,
+            client,
+            show=lambda text: overlay.set_preview(self.postprocessor.normalize(text)),
+            sample_rate=self.config.audio.sample_rate,
+            busy=lambda: self._pending > 0,
+        )
+        self._live_text.start()
+
+    def _stop_live_text(self) -> None:
+        live, self._live_text = self._live_text, None
+        if live is not None:
+            live.stop()
 
     def _on_record_stop(self) -> None:
         with self._lock:
@@ -285,6 +309,7 @@ class SamWhispers:
                 return
             self._state = State.PROCESSING
             self._pending += 1
+        self._stop_live_text()
         self._set_overlay("processing")
         try:
             wav_bytes = self.recorder.stop()
@@ -314,6 +339,7 @@ class SamWhispers:
             if self._state in (State.RECORDING, State.IDLE):
                 self._state = State.PROCESSING
             self._pending += 1
+        self._stop_live_text()
         self.hotkey_listener.reset_toggle()
         self._set_overlay("processing")
         from samwhispers.notify import notify
@@ -542,6 +568,7 @@ class SamWhispers:
         """Stop all components, close resources."""
         log.info("Shutting down...")
         self._shutdown_event.set()
+        self._stop_live_text()
         self.hotkey_listener.stop()
         self.recorder.close()
         if self._server_manager:

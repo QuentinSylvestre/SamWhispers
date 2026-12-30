@@ -55,9 +55,9 @@ class WhisperClient:
     def prompt(self, value: str) -> None:
         self._prompt = value
 
-    def transcribe(self, wav_bytes: bytes) -> str:
+    def transcribe(self, wav_bytes: bytes, retries: int = 1) -> str:
         """Send WAV audio to /inference and return transcription text."""
-        return self._post_with_retry(wav_bytes, retries=1, backoff=1.0)
+        return self._post_with_retry(wav_bytes, retries=retries, backoff=1.0)
 
     def _post_with_retry(self, wav_bytes: bytes, retries: int, backoff: float) -> str:
         last_exc: Exception | None = None

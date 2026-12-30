@@ -1,12 +1,13 @@
 """Floating on-screen recording/transcription indicator.
 
 Runs as its own process (``python -m samwhispers.overlay``) spawned by the
-worker, which streams ``{"state", "level"}`` messages to its stdin. Keeping it
+worker, which streams ``{"state", "level", "text"}`` messages to its stdin. Keeping it
 out-of-process avoids running a Tk event loop inside the worker and means the
 audio callback never blocks on UI I/O.
 
 While recording it shows a few white bars whose heights track the audio level;
-while transcribing it shows a spinner; when idle the window hides. Tkinter is
+while transcribing it shows a spinner; when idle the window hides. With live
+text on, it widens to show the last lines of what was said. Tkinter is
 imported lazily so this module (and the worker's ``OverlayController``) import
 cleanly on hosts without Tk or a display.
 """
@@ -21,6 +22,7 @@ import subprocess
 import sys
 import threading
 import time
+from collections.abc import Callable
 from typing import TYPE_CHECKING, Any
 
 from PIL import Image, ImageDraw
@@ -34,6 +36,9 @@ log = logging.getLogger("samwhispers.overlay")
 
 # Window / drawing constants
 _W, _H = 150, 46
+_WIDE_W, _WIDE_H = 480, 84  # with live text
+_TEXT_LINES = 2
+_TEXT_PX = 14
 _MARGIN = 80  # px above the bottom of the screen
 _N_BARS = 4
 _BAR_W = 6
@@ -62,6 +67,18 @@ def bar_targets(level: float, n: int = _N_BARS) -> list[float]:
     weights = _BAR_WEIGHTS if n == len(_BAR_WEIGHTS) else (1.0,) * n
     base = 0.18  # bars never fully collapse while recording
     return [min(1.0, base + level * weights[i] * (1.0 - base)) for i in range(n)]
+
+
+def last_lines(text: str, width: int, measure: Callable[[str], int], n: int = _TEXT_LINES) -> str:
+    """Wrap ``text`` to ``width`` and keep the last ``n`` lines, the newest words."""
+    lines = [""]
+    for word in text.split():
+        candidate = f"{lines[-1]} {word}".strip()
+        if lines[-1] and measure(candidate) > width:
+            lines.append(word)
+        else:
+            lines[-1] = candidate
+    return "\n".join(lines[-n:])
 
 
 def _display_available() -> bool:
@@ -129,7 +146,7 @@ class OverlayController:
             self._level = level
 
     def set_preview(self, text: str) -> None:
-        """Set the live preview text shown in the overlay (output mode A)."""
+        """Set the live text shown in the overlay ("" for none)."""
         with self._lock:
             self._text = text
         self._wake.set()
@@ -225,6 +242,11 @@ class OverlayApp:
             root.wm_attributes("-toolwindow", True)
         root.configure(bg=self._bg)
 
+        from tkinter import font as tkfont
+
+        # A negative size is in pixels, which the window size is too
+        self._font = tkfont.Font(root=root, family="Segoe UI", size=-int(_TEXT_PX * self._scale))
+        self._shown_text = ""
         self._wide = False
         self.canvas: Any = None
         self._bars: list[tuple[int, int]] = []
@@ -259,7 +281,7 @@ class OverlayApp:
         bar_gap = int(_BAR_GAP * s)
 
         cx = w // 2
-        cy = int(16 * s) if self._wide else h // 2
+        cy = int(20 * s) if self._wide else h // 2
         self._cy = cy
         group_w = _N_BARS * bar_w + (_N_BARS - 1) * bar_gap
         x0 = cx - group_w // 2
@@ -283,13 +305,14 @@ class OverlayApp:
             width=max(2, int(3 * s)),
             state="hidden",
         )
+        self._shown_text = ""
         self._text_item = self.canvas.create_text(
             w // 2,
-            h - int(16 * s),
+            int(38 * s),
             text="",
             fill="#e6e9ef",
-            width=w - 24,
-            font=("TkDefaultFont", max(8, int(10 * s))),
+            font=self._font,
+            anchor="n",
             justify="center",
         )
 
@@ -339,7 +362,7 @@ class OverlayApp:
             self._wide = want_wide
             s = self._scale
             if want_wide:
-                self._build_canvas(int(440 * s), int(64 * s))
+                self._build_canvas(int(_WIDE_W * s), int(_WIDE_H * s))
             else:
                 self._build_canvas(int(_W * s), int(_H * s))
 
@@ -357,9 +380,10 @@ class OverlayApp:
             self._render_checkmark()
         else:
             self._animate_bars(level)
-        if self._wide:
-            tail = text if len(text) <= 160 else "…" + text[-159:]
-            self.canvas.itemconfigure(self._text_item, text=tail)
+        if self._wide and text != self._shown_text:
+            self._shown_text = text
+            shown = last_lines(text, int((_WIDE_W - 48) * self._scale), self._font.measure)
+            self.canvas.itemconfigure(self._text_item, text=shown)
 
         self.root.after(int(1000 / _FPS), self._tick)
 

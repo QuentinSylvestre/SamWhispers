@@ -202,6 +202,12 @@ button.primary:disabled { opacity: .5; cursor: default; }
         <div class="hint">Moving bars while you speak, a spinner while the text is prepared.</div>
       </div>
     </div>
+    <div class="field" data-show-when="overlay.enabled=true"><label>Show live text</label>
+      <div class="stack">
+        <input type="checkbox" data-path="overlay.live_text" data-type="bool" />
+        <div class="hint">Your words appear in the overlay while you speak. What gets typed is still worked out from the whole recording. Best on a GPU.</div>
+      </div>
+    </div>
     <div class="field" id="autostartSection" hidden><label>Start at login</label>
       <div class="stack">
         <input type="checkbox" id="autostartToggle" />
