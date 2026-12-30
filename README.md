@@ -93,6 +93,25 @@ Invoke-WebRequest -Uri "https://huggingface.co/ggerganov/whisper.cpp/resolve/mai
 cd ../..
 ```
 
+### Windows with an NVIDIA GPU
+
+A GPU makes the most accurate models fast enough for dictation. On an RTX 2000 Ada
+laptop, `large-v3-turbo` transcribes a 12-second clip in about 0.6s, against about
+45s on the CPU. No compiler is needed:
+
+1. Download `whisper-bin-win-cuda-12.4.0-x64.zip` from the
+   [whisper.cpp releases](https://github.com/ggml-org/whisper.cpp/releases) (tested: `b5907`).
+2. Extract the contents of its `Release` folder into `tools/whisper-cuda/`.
+3. Point the config at it, with the full file name including `.exe`:
+
+```toml
+[whisper]
+server_bin = "tools/whisper-cuda/whisper-server.exe"
+model_path = "tools/whisper.cpp/models/ggml-large-v3-turbo.bin"
+```
+
+The model uses about 2 GB of GPU memory while SamWhispers runs.
+
 ### WSL
 
 When running SamWhispers under WSL, you must build whisper.cpp inside WSL (producing a Linux binary). Do not use a Windows `.exe` build -- it will not work as a managed subprocess from WSL.
@@ -542,7 +561,9 @@ Use any language code supported by whisper.cpp (e.g., `fr`, `de`, `ja`, `hi`, `t
 99 languages total). See `config.py` for the full `WHISPER_LANGUAGES` set, or run
 with `-v` to see the prompt in startup logs.
 
-This adds a conditioning prompt to Whisper's decoder. When you cycle to a
+This adds a conditioning prompt to Whisper's decoder. French has a detailed
+default prompt; other accents get a one-line one. The config UI shows the default
+in grey and clears a custom prompt when you pick another accent. When you cycle to a
 language that matches your accent (e.g., switching to French), the accent
 prompt is automatically suppressed since it's not needed.
 
@@ -625,16 +646,16 @@ SamWhispers automatically removes filler words (um, uh, euh, etc.) from transcri
 
 Two languages are covered out of the box:
 
-- **English**: um, uh, hmm, mm, mhm, mmm, ah, oh, er
-- **French**: euh, bah, beh, ben, hein, mmh, mh, pfff
+- **English**: um, uh, hmm, mhm
+- **French**: euh, heu, mmh, pfff
 
-Only unambiguous interjections are included. Borderline fillers like "like" or "genre" are excluded because they are also real words.
+Only sounds that are never real words, names or units are included. "ben", "er" and "mm" are left out because removing them would also delete Ben, the ER and millimetres; add them to `words` if you want them removed.
 
 ### Elongated Variants
 
 Filler removal automatically catches elongated variants. For example, `euh` also matches `euuuuuh`, and `hmm` matches `hmmmmmm`. You do not need to list every possible spelling.
 
-Note: very short real words that look like elongated fillers may occasionally be caught. For example, `er` (a built-in filler) also matches `err` as in "to err is human." If this is a problem for your use case, disable builtins and define your own filler list.
+Note: this also applies to words you add. For example, a custom filler `er` would match `err` as in "to err is human."
 
 ### Custom Filler Words
 
@@ -662,7 +683,7 @@ enabled = false
 
 ### How It Works
 
-Filler removal uses word-boundary-anchored regex matching. This means `ben` is removed as a filler but `benefit` is preserved. Orphaned punctuation is cleaned up automatically -- `"I went to the, euh, store"` becomes `"I went to the store"`.
+Filler removal uses word-boundary-anchored regex matching. This means a custom filler `ben` is removed but `benefit` is preserved. Orphaned punctuation is cleaned up automatically -- `"I went to the, euh, store"` becomes `"I went to the store"`.
 
 ## Multi-language Support
 
@@ -693,6 +714,13 @@ A desktop notification shows the active language on each switch.
 - The `.en` model variants are English-only and will ignore the language setting
 
 ## Troubleshooting
+
+### Finding out what went wrong
+
+SamWhispers logs to `samwhispers.log` in its data folder, including when it starts
+at login: `%LOCALAPPDATA%\samwhispers` on Windows, `~/.local/share/samwhispers` on
+Linux, `~/Library/Application Support/samwhispers` on macOS. The text you dictate is
+only logged with `--verbose`.
 
 ### No audio / microphone not detected
 
