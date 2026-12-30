@@ -900,3 +900,19 @@ def test_models_lists_cpu_and_gpu_servers(
         {"label": "NVIDIA GPU", "path": str(gpu)},
         {"label": "Processor (CPU)", "path": "tools/whisper.cpp/build/bin/whisper-server"},
     ]
+
+
+def test_model_listed_from_the_setup_folder_can_be_deleted(
+    client_and_sup: tuple[TestClient, FakeSupervisor, Path],
+) -> None:
+    from samwhispers.history import resolve_data_dir
+
+    client, _, _ = client_and_sup
+    model = resolve_data_dir() / "models" / "ggml-medium.bin"
+    model.parent.mkdir(parents=True)
+    model.write_bytes(b"x")
+    resp = client.request(
+        "DELETE", "/api/models", json={"name": "medium"}, headers=_csrf_headers(client)
+    )
+    assert resp.status_code == 200
+    assert not model.exists()

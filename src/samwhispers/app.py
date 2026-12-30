@@ -284,7 +284,7 @@ class SamWhispers:
         # The key is released on another thread, possibly before we get here.
         with self._lock:
             if not self._is_current(recording_id):
-                if self._recording_id == recording_id:
+                if self._state != State.RECORDING:
                     self.recorder.stop()  # the release may have come before start()
                 return
             self._set_overlay("recording")

@@ -38,7 +38,7 @@ class WhisperClient:
         self._client = httpx.Client(
             base_url=server_url.rstrip("/"),
             # Loading the certificates takes up to a second; plain http needs none
-            verify=server_url.startswith("https:"),
+            verify=server_url.lower().startswith("https:"),
             timeout=httpx.Timeout(connect=5.0, read=120.0, write=10.0, pool=5.0),
         )
 

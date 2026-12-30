@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from unittest.mock import patch
+
 import httpx
 import pytest
 import respx
@@ -162,3 +164,10 @@ def test_words_split_across_lines_are_rejoined(client: WhisperClient) -> None:
         return_value=httpx.Response(200, json={"text": " donc regard\nent la carte\n et rient\n"})
     )
     assert client.transcribe(b"fake-wav") == "donc regardent la carte\n et rient"
+
+
+@pytest.mark.parametrize("url", ["https://host", "HTTPS://host"])
+def test_https_certificates_are_always_checked(url: str) -> None:
+    with patch("samwhispers.transcribe.httpx.Client") as client:
+        WhisperClient(url)
+    assert client.call_args.kwargs["verify"] is True

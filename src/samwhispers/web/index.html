@@ -93,7 +93,7 @@ button { font: inherit; cursor: pointer; border: 1px solid var(--border);
 button:hover { border-color: color-mix(in srgb, var(--border) 65%, #fff); background: var(--surface2); }
 button.primary { background: var(--accent2); border-color: var(--accent2); }
 button.primary:hover { background: color-mix(in srgb, var(--accent2) 85%, white); }
-button.primary:disabled { opacity: .5; cursor: default; }
+button.primary:disabled, button.primary[aria-disabled=true] { opacity: .5; cursor: default; }
 
 /* Save bar */
 .savebar { position: sticky; bottom: 0; background: var(--bg);
@@ -835,26 +835,52 @@ function findProblem() {
 
 // What to save: the file as it is now, plus what was changed on this page. The
 // file may have been edited since the page was opened.
-async function configToSave() {
+async function configToSave(edited) {
   const before = JSON.parse(cleanConfig);
   const config = await api("GET", "/api/config");
   const paths = [...document.querySelectorAll("[data-path]")].map(el => el.dataset.path);
   for (const path of [...paths, "snippets.items"]) {
-    const value = getPath(state.config, path);
-    if (JSON.stringify(value) !== JSON.stringify(getPath(before, path))) setPath(config, path, value);
+    const was = getPath(before, path), now = getPath(edited, path);
+    if (JSON.stringify(now) !== JSON.stringify(was))
+      setPath(config, path, mergeChange(was, now, getPath(config, path)));
   }
   return config;
 }
 
+// Lists and snippets: apply what the page added, changed or removed to the file's.
+function mergeChange(was, now, inFile) {
+  if (Array.isArray(now)) {
+    const parts = v => v.split(",").map(s => s.trim());  // as the page splits entries
+    const file = (inFile || []).flatMap(parts);
+    return [
+      ...now.filter(v => !was.includes(v) || file.includes(v)),
+      ...(inFile || []).filter(v => !now.includes(v) && !parts(v).every(x => was.includes(x))),
+    ];
+  }
+  if (now && typeof now === "object") {
+    const merged = { ...inFile };
+    for (const key of Object.keys(was)) if (!(key in now)) delete merged[key];
+    for (const key of Object.keys(now)) if (now[key] !== was[key]) merged[key] = now[key];
+    return merged;
+  }
+  return now;
+}
+
+let saving = false;
+
 async function save() {
+  if (saving) return;  // its button is greyed out meanwhile
   saveMessage("");
   for (const el of document.querySelectorAll("[aria-invalid]")) el.removeAttribute("aria-invalid");
   const problem = findProblem();
   if (problem) { showProblem(...problem); return; }
   collect();
+  const buttons = document.querySelectorAll('[id^="btnSave"]');
+  saving = true;
+  for (const btn of buttons) btn.setAttribute("aria-disabled", "true");
   try {
     const sent = JSON.stringify(state.config);
-    const config = await configToSave();
+    const config = await configToSave(JSON.parse(sent));
     const r = await api("PUT", "/api/config", config);
     cleanConfig = sent;
     updateDirtyState();
@@ -868,7 +894,12 @@ async function save() {
     setTransitionPolling();
     loadStatus();
     await loadModels();
-  } catch (e) { showProblem(e.message, fieldFor(e.message)); }
+  } catch (e) {
+    showProblem(e.message, fieldFor(e.message));
+  } finally {
+    saving = false;
+    for (const btn of buttons) btn.removeAttribute("aria-disabled");
+  }
 }
 
 for (const btn of document.querySelectorAll('[id^="btnSave"]')) {
@@ -897,13 +928,14 @@ document.getElementById("btnRestart").addEventListener("click", async () => {
 
 document.getElementById("btnRestartAll").addEventListener("click", async () => {
   if (!okToDiscard()) return;
+  const atClick = JSON.stringify(state.config);
   try {
     await api("POST", "/api/supervisor/restart");
     toast("Restarting SamWhispers\u2026", "ok");
     let tries = 0;
     const poll = setInterval(async () => {
       tries++;
-      try { await api("GET", "/api/status"); clearInterval(poll); isDirty = false; location.reload(); }
+      try { await api("GET", "/api/status"); clearInterval(poll); if (JSON.stringify(state.config) === atClick) isDirty = false; location.reload(); }
       catch (_) { if (tries >= 8) clearInterval(poll); }
     }, 2000);
   } catch (e) { toast("Restart failed: " + e.message, "err"); }
@@ -1198,7 +1230,10 @@ window.addEventListener("beforeunload", (e) => { if (isDirty) e.preventDefault()
 // partly edited stand-in would be saved as a broken key.
 for (const path of SECRET_PATHS) {
   document.querySelector(`[data-path="${path}"]`).addEventListener("beforeinput", (e) => {
-    if (e.target.value === SECRET_SENTINEL) e.target.value = "";
+    // Enter types nothing here, but browsers announce it as a line break
+    if (e.target.value !== SECRET_SENTINEL || /^insert(LineBreak|Paragraph)$/.test(e.inputType)) return;
+    e.target.value = "";
+    updateDirtyState();  // deleting from an already empty field sends no "input" event
   });
 }
 

@@ -744,3 +744,22 @@ def test_release_before_the_recorder_started_does_not_leave_it_running() -> None
     app._on_record_start()
     assert calls == ["stop", "started", "stop"]
     assert "recording" not in [c.args[0] for c in app.overlay.set_state.call_args_list]
+
+
+def test_start_that_outlasts_the_next_recording_does_not_leave_the_microphone_on() -> None:
+    app = _make_app()
+    slow = True
+
+    def start() -> None:
+        nonlocal slow
+        if slow:
+            slow = False
+            app._on_record_stop()
+            app._on_record_start()
+            app._on_record_stop()
+            app.recorder.stop.reset_mock()
+
+    app.recorder.start.side_effect = start
+    app.recorder.stop.return_value = b""
+    app._on_record_start()
+    app.recorder.stop.assert_called_once()

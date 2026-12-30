@@ -341,6 +341,10 @@ def create_app(
         active_path = Path(cfg.whisper.model_path)
         dest_dir = active_path.parent
         target = dest_dir / f"ggml-{name}.bin"
+        if not target.is_file():  # it may be listed from another folder
+            for model in list_whisper_models(config_path):
+                if model["label"] == target.name:
+                    dest_dir = Path(model["path"]).parent
         if target.resolve() == active_path.resolve():
             raise HTTPException(
                 status_code=409,

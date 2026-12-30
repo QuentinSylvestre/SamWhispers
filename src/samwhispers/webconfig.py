@@ -63,8 +63,9 @@ def list_whisper_models(config_path: Path | str | None = None) -> list[dict[str,
     """Discover whisper.cpp ``*.bin`` model files near the configured model path.
 
     Scans the directory of the current ``whisper.model_path``, the default
-    ``tools/whisper.cpp/models`` and where ``samwhispers-setup`` puts models, and always includes the currently
-    configured path so it round-trips even if not on disk.
+    ``tools/whisper.cpp/models`` and where ``samwhispers-setup`` puts models. A
+    model found in several is listed once, from the first. The currently
+    configured path is always included so it round-trips even if not on disk.
     """
     cfg = current_app_config(config_path)
     model_path = Path(cfg.whisper.model_path)
@@ -84,7 +85,8 @@ def list_whisper_models(config_path: Path | str | None = None) -> list[dict[str,
                     # Not speech models: the silence filter, and whisper.cpp's test stubs
                     if f.name == VAD_ARTIFACT.filename or f.name.startswith("for-tests-"):
                         continue
-                    found[str(f.resolve())] = f.name
+                    if f.name not in found.values():
+                        found[str(f.resolve())] = f.name
         except OSError:
             continue
     # The current selection is always present, spelled as in the config so the
