@@ -19,6 +19,7 @@ import collections
 import enum
 import json
 import logging
+import logging.handlers
 import os
 import signal
 import subprocess
@@ -34,10 +35,13 @@ if TYPE_CHECKING:
     from samwhispers.server import WhisperServerManager
     from samwhispers.webserver import WebServerHandle
 
+from samwhispers.childjob import tie_to_parent
 from samwhispers.notify import notify
 from samwhispers.overlay import OverlayController
 
 log = logging.getLogger("samwhispers.supervisor")
+# Lines printed by the worker, already formatted by its own logging.
+_worker_log = logging.getLogger("samwhispers.worker_output")
 
 # Module-level storage for launch args (populated in main()) so relaunch() can access them.
 _launch_args: dict[str, Any] = {}
@@ -48,7 +52,6 @@ _RESTART_BACKOFF = 2.0
 _POLL_INTERVAL = 1.0
 _EX_CONFIG = 78  # sysexits: startup/config failure — don't retry
 _CREATE_NO_WINDOW = 0x08000000  # Windows: run a console child without a window
-_DETACHED_PROCESS = 0x00000008  # Windows: detach a child from the console
 _CREATE_NEW_PROCESS_GROUP = 0x00000200  # Windows: new process group (no parent Ctrl+C)
 
 
@@ -304,6 +307,7 @@ class WorkerSupervisor:
             si.dwFlags |= subprocess.STARTF_USESHOWWINDOW
             si.wShowWindow = 0
         self._proc = subprocess.Popen(cmd, creationflags=flags, stderr=subprocess.PIPE, text=True, startupinfo=si)
+        tie_to_parent(self._proc)
         with self._log_lock:
             self._log_buffer.append("--- worker started ---")
         self._log_reader = threading.Thread(
@@ -339,6 +343,7 @@ class WorkerSupervisor:
             if line:
                 with self._log_lock:
                     self._log_buffer.append(line)
+                _worker_log.info("%s", line)
 
     def _set_state(self, state: WorkerState) -> None:
         """Update state and notify the listener. Caller holds the lock."""
@@ -443,6 +448,49 @@ class _RingBufferHandler(logging.Handler):
                 self._buffer.append(msg)
         except Exception:
             self.handleError(record)
+
+
+class _LogFormatter(logging.Formatter):
+    """Normal log lines, except worker output which is passed through as is."""
+
+    def format(self, record: logging.LogRecord) -> str:
+        if record.name == _worker_log.name:
+            return record.getMessage()
+        return super().format(record)
+
+
+def log_file_path() -> Path:
+    from samwhispers.history import resolve_data_dir
+
+    return resolve_data_dir() / "samwhispers.log"
+
+
+def _setup_logging(verbose: bool) -> None:
+    """Log to a file (kept across restarts) and to the terminal if there is one.
+
+    At login SamWhispers runs under pythonw, where ``sys.stderr`` is None, so
+    the file is the only trace of a failed start.
+    """
+    handlers: list[logging.Handler] = []
+    if sys.stderr is not None:
+        handlers.append(logging.StreamHandler())
+    try:
+        path = log_file_path()
+        path.parent.mkdir(parents=True, exist_ok=True)
+        handlers.append(
+            logging.handlers.RotatingFileHandler(
+                path, maxBytes=1_000_000, backupCount=1, encoding="utf-8"
+            )
+        )
+    except OSError as exc:
+        if sys.stderr is not None:
+            print(f"Could not open the log file: {exc}", file=sys.stderr)
+    formatter = _LogFormatter(
+        "%(asctime)s %(levelname)-8s %(name)s: %(message)s", datefmt="%m-%d %H:%M:%S"
+    )
+    for handler in handlers:
+        handler.setFormatter(formatter)
+    logging.basicConfig(level=logging.DEBUG if verbose else logging.INFO, handlers=handlers)
 
 
 def _python_launcher() -> str:
@@ -580,11 +628,7 @@ def main() -> None:
         )
         return
 
-    logging.basicConfig(
-        level=logging.DEBUG if args.verbose else logging.INFO,
-        format="%(asctime)s %(levelname)-8s %(name)s: %(message)s",
-        datefmt="%H:%M:%S",
-    )
+    _setup_logging(args.verbose)
 
     from samwhispers.singleinstance import InstanceLock
 

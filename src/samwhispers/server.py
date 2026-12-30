@@ -11,13 +11,14 @@ import time
 from pathlib import Path
 from urllib.parse import urlparse
 
+from samwhispers.childjob import tie_to_parent
 from samwhispers.config import VadConfig, WhisperConfig
 from samwhispers.transcribe import WhisperClient
 
 log = logging.getLogger("samwhispers")
 
 _READY_POLL_INTERVAL = 0.5
-_READY_TIMEOUT = 30.0
+_READY_TIMEOUT = 90.0  # large models can take ~25s to load from a cold disk
 _SHUTDOWN_GRACE = 5.0
 _MAX_RESTARTS = 5
 _RESTART_BACKOFF = 2.0
@@ -119,6 +120,7 @@ class WhisperServerManager:
             self._proc = subprocess.Popen(
                 cmd, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, creationflags=flags, startupinfo=si
             )
+            tie_to_parent(self._proc)
             self._stderr_thread = threading.Thread(
                 target=self._read_stderr, daemon=True, name="whisper-stderr"
             )

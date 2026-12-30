@@ -25,6 +25,8 @@ from typing import TYPE_CHECKING, Any
 
 from PIL import Image, ImageDraw
 
+from samwhispers.childjob import tie_to_parent
+
 if TYPE_CHECKING:
     import tkinter as tk
 
@@ -107,6 +109,7 @@ class OverlayController:
                 creationflags=flags,
                 startupinfo=si,
             )
+            tie_to_parent(self._proc)
         except Exception:
             log.exception("Failed to start overlay process")
             return
@@ -405,7 +408,7 @@ class OverlayApp:
             (cx + r * 0.4, cy - r * 0.3),
         ]
         draw.line(pts, fill=(100, 220, 100, 255), width=lw, joint="curve")
-        img = img.resize((size, size), Image.LANCZOS)
+        img = img.resize((size, size), Image.Resampling.LANCZOS)
         from PIL import ImageTk
 
         self._spinner_photo = ImageTk.PhotoImage(img)
@@ -418,8 +421,6 @@ class OverlayApp:
             self.canvas.itemconfigure(self._spinner_img_id, image=self._spinner_photo, state="normal")
 
     def _render_spinner(self) -> None:
-        import tkinter as tk
-
         s = self._scale
         size = int(26 * s)
         ss = 4  # supersampling factor
@@ -434,7 +435,7 @@ class OverlayApp:
         # Main arc (~270 degrees)
         draw.arc(bbox, self._spin, self._spin + 270, fill=(255, 255, 255, 255), width=lw)
         # Downsample for anti-aliasing
-        img = img.resize((size, size), Image.LANCZOS)
+        img = img.resize((size, size), Image.Resampling.LANCZOS)
         # Composite onto pill background for Tk
         bg = Image.new("RGBA", (size, size), (0, 0, 0, 0))
         bg.paste(img, (0, 0), img)

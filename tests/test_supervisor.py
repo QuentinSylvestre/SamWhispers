@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import logging
 import socket
 import subprocess
 import sys
@@ -14,7 +15,6 @@ import pytest
 
 from samwhispers import supervisor as sup
 from samwhispers.supervisor import WorkerState, WorkerSupervisor
-from samwhispers.webserver import DEFAULT_PORT
 
 
 @pytest.fixture(autouse=True)
@@ -409,28 +409,21 @@ def test_start_whisper_notifies_on_failure() -> None:
 @pytest.mark.skipif(sys.platform != "win32", reason="supervisor integration test (Windows only)")
 @pytest.mark.integration
 def test_web_enabled_false_when_port_bound() -> None:
-    """web_enabled must be False in runtime.json when port 7891 is already bound.
+    """web_enabled must be False in runtime.json when the web port is already bound.
 
-    IMPORTANT: This test must run with no other supervisor instance active.
-    A running supervisor already holds the lock; a new subprocess would be
-    blocked by the Phase 1 guard and never write runtime.json.
+    Runs in the isolated data dir (see conftest) with no worker, so it neither
+    needs the user's instance stopped nor grabs their hotkey and microphone.
     """
-    from samwhispers.singleinstance import is_running
-    assert not is_running(), (
-        "This integration test requires no running supervisor instance. "
-        "Stop the running supervisor before running integration tests."
-    )
-
     from samwhispers.history import resolve_data_dir
 
     data_dir = resolve_data_dir()
     meta_path = data_dir / "runtime.json"
 
-    # Pre-bind DEFAULT_PORT so the supervisor's uvicorn thread cannot bind it.
+    # Pre-bind a port so the supervisor's uvicorn thread cannot bind it.
     srv = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
-    srv.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
-    srv.bind(("127.0.0.1", DEFAULT_PORT))
+    srv.bind(("127.0.0.1", 0))
     srv.listen(1)
+    port = srv.getsockname()[1]
     proc = None
     try:
         # Clear any stale runtime.json from a prior run so we don't false-pass.
@@ -442,8 +435,10 @@ def test_web_enabled_false_when_port_bound() -> None:
                 "-c",
                 (
                     "import sys; "
-                    "sys.argv = ['samwhispers-supervisor', '--foreground', '--no-tray']; "
-                    "from samwhispers.supervisor import main; main()"
+                    "sys.argv = ['samwhispers-supervisor', '--foreground', '--no-tray', "
+                    f"'--web-port', '{port}']; "
+                    "from samwhispers.supervisor import WorkerSupervisor, main; "
+                    "WorkerSupervisor.start = lambda self: None; main()"
                 ),
             ],
             stdout=subprocess.PIPE,
@@ -478,10 +473,10 @@ def test_web_enabled_false_when_port_bound() -> None:
             f"runtime.json PID {meta_pid} is not a live process — stale metadata from a prior run"
         )
         assert meta["web_enabled"] is False, (
-            f"Expected web_enabled=False when port {DEFAULT_PORT} is pre-bound, got: {meta}"
+            f"Expected web_enabled=False when port {port} is pre-bound, got: {meta}"
         )
         assert meta["web_port"] is None, (
-            f"Expected web_port=None when port {DEFAULT_PORT} is pre-bound, got: {meta}"
+            f"Expected web_port=None when port {port} is pre-bound, got: {meta}"
         )
     finally:
         srv.close()
@@ -536,3 +531,28 @@ def test_supervisor_pid_cleaned_on_exit(tmp_path: Path) -> None:
             si.pid_path().unlink(missing_ok=True)
         except OSError:
             pass  # also OK on second call
+
+
+# ---------------------------------------------------------------------------
+# Log file
+# ---------------------------------------------------------------------------
+
+
+def test_log_file_written_without_a_terminal(monkeypatch: pytest.MonkeyPatch) -> None:
+    """At login there is no stderr: supervisor and worker lines must reach the file."""
+    root = logging.getLogger()
+    saved, saved_level = root.handlers[:], root.level
+    root.handlers = []
+    monkeypatch.setattr(sys, "stderr", None)
+    try:
+        sup._setup_logging(verbose=False)
+        sup.log.warning("supervisor line")
+        sup._worker_log.info("12:00:00 INFO     samwhispers: worker line")
+        text = sup.log_file_path().read_text(encoding="utf-8")
+    finally:
+        for handler in root.handlers:
+            handler.close()
+        root.handlers = saved
+        root.setLevel(saved_level)
+    assert "WARNING  samwhispers.supervisor: supervisor line" in text
+    assert "\n12:00:00 INFO     samwhispers: worker line\n" in text  # not prefixed twice
