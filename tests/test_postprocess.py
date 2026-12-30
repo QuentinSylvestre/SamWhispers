@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
-from samwhispers.config import PostprocessConfig
+import pytest
+
+from samwhispers.config import BUILTIN_FILLERS, PostprocessConfig
 from samwhispers.postprocess import FillerRemover, SnippetExpander, TextPostprocessor
 
 
@@ -296,3 +298,12 @@ def test_snippet_empty_items() -> None:
 def test_snippet_multiple_occurrences() -> None:
     exp = SnippetExpander({"ty": "thank you"})
     assert exp.expand("ty and ty") == "thank you and thank you"
+
+
+@pytest.mark.parametrize(
+    "text",
+    ["Ask Ben about it.", "Five mm of rain.", "She went to the ER.", "Oh Canada."],
+)
+def test_builtin_fillers_keep_real_words(text: str) -> None:
+    fillers = [w for words in BUILTIN_FILLERS.values() for w in words]
+    assert _make_with_filler(fillers).normalize(text) == text

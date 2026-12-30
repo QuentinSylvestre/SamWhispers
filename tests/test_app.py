@@ -9,7 +9,7 @@ from unittest.mock import MagicMock, patch
 import pytest
 
 from samwhispers.app import SamWhispers, State
-from samwhispers.config import AppConfig
+from samwhispers.config import ACCENT_PROMPTS, AppConfig
 
 
 def _make_app() -> SamWhispers:
@@ -46,13 +46,68 @@ def test_record_start_transitions_to_recording() -> None:
     app.recorder.start.assert_called_once()
 
 
-def test_record_start_ignored_when_busy() -> None:
-    """on_record_start is ignored when not IDLE."""
+def test_record_start_ignored_when_already_recording() -> None:
+    """on_record_start is ignored while recording."""
     app = _make_app()
-    app._state = State.PROCESSING
+    app._state = State.RECORDING
     app._on_record_start()
-    assert app._state == State.PROCESSING
+    assert app._state == State.RECORDING
     app.recorder.start.assert_not_called()
+
+
+def test_second_recording_can_start_while_first_is_transcribed() -> None:
+    """Both recordings are queued, and the app is idle only once both are done."""
+    app = _make_app()
+    app.recorder.stop.side_effect = [b"first", b"second"]
+    app._on_record_start()
+    app._on_record_stop()
+    app._on_record_start()
+    assert app._state == State.RECORDING
+
+    app._finish_job()  # first one done while still recording the second
+    assert app._state == State.RECORDING
+    app._on_record_stop()
+    assert app._state == State.PROCESSING
+    assert [app._work_queue.get_nowait() for _ in range(2)] == [b"first", b"second"]
+    app._finish_job()
+    assert app._state == State.IDLE
+
+
+def test_failed_recording_start_resets_toggle() -> None:
+    """If the mic can't open, the next toggle press must start again."""
+    app = _make_app()
+    app.recorder.start.side_effect = RuntimeError("no device")
+    app._on_record_start()
+    assert app._state == State.IDLE
+    app.hotkey_listener.reset_toggle.assert_called_once()
+
+
+def test_auto_stop_resets_toggle() -> None:
+    app = _make_app()
+    app.recorder.stop.return_value = b"wav"
+    app._on_record_start()
+    app._on_auto_stop(b"wav")
+    app.hotkey_listener.reset_toggle.assert_called_once()
+
+
+def test_default_log_does_not_contain_dictated_text(caplog: pytest.LogCaptureFixture) -> None:
+    """The log is kept on disk, so dictated text only appears with --verbose."""
+    app = _make_app()
+    app.whisper.transcribe.return_value = "my secret plan"
+    app.cleanup.cleanup.return_value = "my secret plan"
+    with caplog.at_level(logging.INFO):
+        app._process_recording(b"\x00" * 20000)
+    app.injector.inject.assert_called_once()
+    assert "secret" not in caplog.text
+
+
+def test_accent_uses_its_default_prompt() -> None:
+    app = _make_app()
+    app.config.whisper.accent = "fr"
+    assert ACCENT_PROMPTS["fr"] in (app._build_prompt())
+    app.config.whisper.accent = "hi"
+    prompt = app._build_prompt()
+    assert "Hindi" in prompt and "French" not in prompt
 
 
 def test_record_stop_transitions_to_processing() -> None:
@@ -156,9 +211,10 @@ def test_shutdown_closes_all() -> None:
     app.cleanup.close.assert_called_once()
 
 
-def test_concurrent_hotkey_rejected() -> None:
-    """Second hotkey press while processing is rejected."""
+def test_hotkey_rejected_while_streaming_finalizes() -> None:
+    """Streaming finalizes in place, so a new recording has to wait for it."""
     app = _make_app()
+    app._stream_engine = MagicMock()
     app._state = State.PROCESSING
     app._on_record_start()
     assert app._state == State.PROCESSING
@@ -463,7 +519,7 @@ def test_build_prompt_accent_only() -> None:
     app.config.whisper.accent = "fr"
     app.config.whisper.accent_prompt = ""
     app.whisper.language = "en"
-    assert app._build_prompt() == "The speaker has a French accent."
+    assert app._build_prompt() == ACCENT_PROMPTS["fr"]
 
 
 def test_build_prompt_accent_suppressed_when_language_matches() -> None:
@@ -482,7 +538,7 @@ def test_build_prompt_accent_with_vocabulary() -> None:
     app.config.whisper.accent = "fr"
     app.config.whisper.accent_prompt = ""
     app.whisper.language = "en"
-    assert app._build_prompt() == "RSSI The speaker has a French accent."
+    assert app._build_prompt() == "RSSI " + ACCENT_PROMPTS["fr"]
 
 
 def test_build_prompt_accent_prompt_override() -> None:
@@ -513,7 +569,7 @@ def test_build_prompt_accent_suppressed_on_cycle() -> None:
         app.whisper.language = "en"
 
     # English active, accent=fr -> accent prompt present
-    assert app._build_prompt() == "The speaker has a French accent."
+    assert app._build_prompt() == ACCENT_PROMPTS["fr"]
 
     with patch("samwhispers.notify.notify"):
         app._cycle_language()  # en -> fr
@@ -522,7 +578,7 @@ def test_build_prompt_accent_suppressed_on_cycle() -> None:
 
         app._cycle_language()  # fr -> en (wrap)
         # Accent != language -> reappears
-        assert app.whisper.prompt == "The speaker has a French accent."
+        assert app.whisper.prompt == ACCENT_PROMPTS["fr"]
 
 
 def test_build_prompt_accent_auto_language() -> None:
@@ -531,7 +587,7 @@ def test_build_prompt_accent_auto_language() -> None:
     app.config.whisper.accent = "fr"
     app.config.whisper.accent_prompt = ""
     app.whisper.language = "auto"
-    assert app._build_prompt() == "The speaker has a French accent."
+    assert app._build_prompt() == ACCENT_PROMPTS["fr"]
 
 
 def test_build_prompt_no_accent() -> None:

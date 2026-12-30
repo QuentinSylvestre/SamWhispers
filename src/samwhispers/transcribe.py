@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import logging
+import re
 import threading
 import time
 
@@ -14,6 +15,15 @@ from samwhispers.streaming import PUNCT_ONLY_RE, TranscribeResult, WordTimestamp
 log = logging.getLogger("samwhispers")
 
 _RETRYABLE = (httpx.ConnectError, httpx.ConnectTimeout)
+
+
+def _rejoin_split_words(text: str) -> str:
+    """Undo line breaks whisper-server puts inside a word ("regard\\nent").
+
+    Each output line keeps its leading space when it starts a new word, so a
+    line starting without one continues the previous word (or its punctuation).
+    """
+    return re.sub(r"\n(?=\S)", "", text)
 
 
 class WhisperClient:
@@ -145,7 +155,7 @@ class WhisperClient:
                     raise RuntimeError(
                         f"Whisper server returned non-JSON response (status {resp.status_code})"
                     ) from exc
-                return str(result.get("text", "")).strip()
+                return _rejoin_split_words(str(result.get("text", "")).strip())
             except _RETRYABLE as exc:
                 last_exc = exc
                 if attempt < retries:

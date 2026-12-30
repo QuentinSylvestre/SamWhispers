@@ -18,7 +18,7 @@ if TYPE_CHECKING:
 
 from samwhispers.audio import AudioRecorder, min_wav_size
 from samwhispers.cleanup import CleanupProvider
-from samwhispers.config import AppConfig, LANGUAGE_NAMES
+from samwhispers.config import ACCENT_PROMPTS, AppConfig, LANGUAGE_NAMES
 from samwhispers.exceptions import ShutdownRequested, StreamingUnavailableError
 from samwhispers.history import HistoryStore
 from samwhispers.overlay import OverlayController
@@ -59,6 +59,7 @@ class SamWhispers:
         self._state = State.IDLE
         self._lock = threading.Lock()
         self._work_queue: queue.Queue[bytes] = queue.Queue()
+        self._pending = 0  # recordings stopped but not yet fully processed
         self._shutdown_event = threading.Event()
 
         self._languages = config.whisper.languages
@@ -219,6 +220,8 @@ class SamWhispers:
         if accent and lang != accent:
             if self.config.whisper.accent_prompt.strip():
                 parts.append(self.config.whisper.accent_prompt.strip())
+            elif accent in ACCENT_PROMPTS:
+                parts.append(ACCENT_PROMPTS[accent])
             else:
                 accent_name = LANGUAGE_NAMES.get(accent, accent)
                 parts.append(_ACCENT_PROMPT_TEMPLATE.format(accent_name=accent_name))
@@ -294,11 +297,20 @@ class SamWhispers:
             self.overlay.set_state(state)
 
     def _on_record_start(self) -> None:
+        streaming = self._stream_engine is not None and not self._stream_disabled
         with self._lock:
-            if self._state != State.IDLE:
-                log.warning("Busy (%s), ignoring hotkey", self._state.value)
-                return
-            self._state = State.RECORDING
+            # A new recording may start while earlier ones are transcribed (they
+            # queue up). Streaming finalizes in place, so it still has to wait.
+            busy = self._state == State.RECORDING or (
+                self._state == State.PROCESSING and streaming
+            )
+            if not busy:
+                self._state = State.RECORDING
+        if busy:
+            log.warning("Busy (%s), ignoring hotkey", self._state.value)
+            if self._state != State.RECORDING:
+                self.hotkey_listener.reset_toggle()
+            return
         # Join stale finalize thread from prior session before starting new stream
         if self._finalize_thread is not None:
             self._finalize_thread.join(timeout=2.0)
@@ -308,7 +320,8 @@ class SamWhispers:
         except Exception:
             log.exception("Failed to start recording (no audio device?)")
             with self._lock:
-                self._state = State.IDLE
+                self._state = State.PROCESSING if self._pending else State.IDLE
+            self.hotkey_listener.reset_toggle()
             return
         self._set_overlay("recording")
         if self._stream_engine is not None and not self._stream_disabled:
@@ -321,12 +334,29 @@ class SamWhispers:
                 return
             self._state = State.PROCESSING
             has_stream = self._stream_session is not None
+            if not has_stream:
+                self._pending += 1
         self._set_overlay("processing")
         if has_stream:
             self._finalize_streaming(from_auto_stop=False)
             return
-        wav_bytes = self.recorder.stop()
+        try:
+            wav_bytes = self.recorder.stop()
+        except Exception:
+            log.exception("Failed to stop recording")
+            self._finish_job()
+            return
         self._work_queue.put(wav_bytes)
+
+    def _finish_job(self) -> None:
+        """One queued recording is done; go idle unless more work is under way."""
+        with self._lock:
+            self._pending = max(0, self._pending - 1)
+            idle = self._state == State.PROCESSING and self._pending == 0
+            if idle:
+                self._state = State.IDLE
+        if idle:
+            self._set_overlay("idle")
 
     def _on_auto_stop(self, wav_bytes: bytes) -> None:
         """Handle max-duration or VAD auto-stop by processing the recorded audio."""
@@ -335,6 +365,9 @@ class SamWhispers:
                 return
             self._state = State.PROCESSING
             has_stream = self._stream_session is not None
+            if not has_stream:
+                self._pending += 1
+        self.hotkey_listener.reset_toggle()
         self._set_overlay("processing")
         # Determine stop reason for notification
         from samwhispers.notify import notify
@@ -504,7 +537,8 @@ class SamWhispers:
             translated = self.translator.translate(text)
             inject_source = translated
         final = self.postprocessor.finalize(inject_source)
-        log.info("Result: %s", final)
+        log.info("Result: %d characters", len(final))
+        log.debug("Result text: %s", final)
         if final.strip():
             self.hotkey_listener.suppress()
             try:
@@ -585,13 +619,24 @@ class SamWhispers:
             except Exception:
                 log.exception("Pipeline error")
             finally:
-                with self._lock:
-                    self._state = State.IDLE
-                self._set_overlay("idle")
+                self._finish_job()
+
+    def _wait_for_paste_window(self) -> None:
+        """In hold mode, wait until the hotkey is up before pasting.
+
+        Otherwise a recording started meanwhile would turn Ctrl+V into e.g.
+        Ctrl+Shift+Alt+V.
+        """
+        if self.config.hotkey.mode != "hold":
+            return
+        while not self._shutdown_event.is_set():
+            with self._lock:
+                if self._state != State.RECORDING:
+                    break
+            time.sleep(0.02)
+        self.hotkey_listener.wait_released()
 
     def _process_recording(self, wav_bytes: bytes) -> None:
-        import time
-
         min_size = min_wav_size(self.config.audio.sample_rate)
         if len(wav_bytes) < min_size:
             log.warning(
@@ -635,7 +680,9 @@ class SamWhispers:
 
         final = self.postprocessor.finalize(inject_source)
 
-        log.info("Result: %s", final)
+        # Dictated text stays out of the default log, which is kept on disk.
+        log.info("Result: %d characters", len(final))
+        log.debug("Result text: %s", final)
 
         if self.history is not None:
             try:
@@ -649,6 +696,7 @@ class SamWhispers:
             except Exception:
                 log.exception("Failed to write transcription history")
 
+        self._wait_for_paste_window()
         self.hotkey_listener.suppress()
         try:
             self.injector.inject(final)

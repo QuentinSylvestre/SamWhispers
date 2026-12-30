@@ -4,7 +4,9 @@ from __future__ import annotations
 
 import logging
 import subprocess
+import sys
 import threading
+import time
 from collections.abc import Callable
 from typing import Any
 
@@ -45,6 +47,14 @@ _SPECIAL_KEYS: dict[str, str] = {
 }
 
 
+def check_hotkey(hotkey_str: str) -> None:
+    """Raise ValueError if any part of a hotkey string is not a known key."""
+    for part in hotkey_str.lower().split("+"):
+        part = part.strip()
+        if part not in _SPECIAL_KEYS and len(part) != 1:
+            raise ValueError(f"Unknown key: {part!r}")
+
+
 def parse_hotkey(hotkey_str: str) -> set[Any]:
     """Parse a hotkey string like 'ctrl+shift+alt' into pynput key objects."""
     from pynput.keyboard import Key, KeyCode  # type: ignore[import-untyped]
@@ -66,8 +76,20 @@ def _normalize_key(key: Any) -> Any:
 
     Maps ctrl_r -> ctrl_l, shift_r -> shift_l, alt_r -> alt_l so that
     either side of a modifier matches the hotkey definition.
+
+    Letters and digits are matched by virtual-key code on Windows: while a
+    modifier is held the reported char changes (ctrl+shift+l arrives as
+    "\\x0c", ctrl+alt+r with no char at all).
     """
-    from pynput.keyboard import Key
+    from pynput.keyboard import Key, KeyCode
+
+    if isinstance(key, KeyCode):
+        vk = key.vk
+        if sys.platform == "win32" and vk and (0x30 <= vk <= 0x39 or 0x41 <= vk <= 0x5A):
+            return KeyCode.from_char(chr(vk).lower())
+        if key.char:
+            return KeyCode.from_char(key.char.lower())
+        return key
 
     _ALIASES = {
         Key.ctrl_r: Key.ctrl_l,
@@ -75,6 +97,30 @@ def _normalize_key(key: Any) -> Any:
         Key.alt_r: Key.alt_l,
     }
     return _ALIASES.get(key, key)
+
+
+def _os_key_down(key: Any) -> bool | None:
+    """Ask Windows whether a key is down right now; None if it can't be known.
+
+    Also sees keys injected by mouse software, which can't be told apart from
+    our own injected Ctrl+V in the event stream.
+    """
+    if sys.platform != "win32":
+        return None
+    import ctypes
+
+    from pynput.keyboard import Key, KeyCode
+
+    either_side = {Key.ctrl_l: 0x11, Key.shift_l: 0x10, Key.alt_l: 0x12}
+    if key in either_side:
+        vk = either_side[key]
+    elif isinstance(key, KeyCode):
+        if not (key.char and key.char.isascii() and key.char.isalnum()):
+            return None
+        vk = ord(key.char.upper())
+    else:
+        vk = key.value.vk
+    return bool(ctypes.windll.user32.GetAsyncKeyState(vk) & 0x8000)
 
 
 # Minimum hold duration (seconds) before hotkey activates.
@@ -102,6 +148,8 @@ class HotkeyListener:
         self._active = False  # Toggle state
         self._suppressed = False
         self._activated = False  # True after debounce confirms real press
+        self._released_while_suppressed = False
+        self._held_at_suppress = False
         self._lock = threading.Lock()
         self._listener: Any = None
         self._lang_keys: set[Any] | None = None
@@ -127,21 +175,63 @@ class HotkeyListener:
         log.debug("Hotkey listener stopped")
 
     def suppress(self) -> None:
-        """Temporarily ignore hotkey events (during paste)."""
+        """Stop triggering on hotkey events (during paste).
+
+        Physical key changes are still tracked so that resume() can catch up
+        on a hotkey pressed or released while the paste was in progress.
+        """
         with self._lock:
             self._suppressed = True
+            self._released_while_suppressed = False
+            self._held_at_suppress = self._hotkey_keys.issubset(self._pressed)
+            self._pressed.clear()
 
     def resume(self) -> None:
-        """Resume hotkey detection after paste."""
+        """Resume hotkey detection after paste, acting on anything missed."""
+        from pynput.keyboard import Key
+
+        down = {key: _os_key_down(key) for key in self._hotkey_keys}
         with self._lock:
             self._suppressed = False
-            self._pressed.clear()
+            self._pressed |= {key for key, is_down in down.items() if is_down}
+            # Ctrl is not trusted here: our own Ctrl+V has just released it.
+            released = self._released_while_suppressed or any(
+                is_down is False for key, is_down in down.items() if key != Key.ctrl_l
+            )
+            missed_release = self._activated and released
+            if missed_release:
+                self._activated = False
+            # Still holding the press that ended the last recording isn't a new press.
+            missed_press = self._hotkey_keys.issubset(self._pressed) and (
+                self._released_while_suppressed or not self._held_at_suppress
+            )
+
+        if self._mode == "hold" and missed_release:
+            self._on_stop()
+        elif missed_press and not self._activated:
+            self._schedule_activation()
+
+    def reset_toggle(self) -> None:
+        """Forget toggle state: the app is no longer recording."""
+        with self._lock:
+            self._active = False
+
+    def wait_released(self, timeout: float = 1.0) -> None:
+        """Wait (bounded) until no hotkey key is held, so a paste isn't modified."""
+        deadline = time.monotonic() + timeout
+        while time.monotonic() < deadline:
+            with self._lock:
+                if not self._hotkey_keys & self._pressed:
+                    return
+            time.sleep(0.01)
 
     def _on_press(self, key: Any, injected: Any = False) -> None:
         with self._lock:
-            if self._suppressed:
-                return
             normalized = _normalize_key(key)
+            if self._suppressed:
+                if not injected:  # our own Ctrl+V is injected
+                    self._pressed.add(normalized)
+                return
             if normalized in self._pressed:
                 return  # Filter key repeat
             self._pressed.add(normalized)
@@ -152,10 +242,7 @@ class HotkeyListener:
         if lang_match and self._on_language_cycle:
             self._on_language_cycle()
         elif hotkey_match:
-            if self._mode == "hold":
-                self._schedule_activation()
-            else:  # toggle
-                self._schedule_activation()
+            self._schedule_activation()
 
     def _schedule_activation(self) -> None:
         """Start debounce timer. Fires on_start only if keys still held after delay."""
@@ -193,11 +280,17 @@ class HotkeyListener:
 
     def _on_release(self, key: Any, injected: Any = False) -> None:
         with self._lock:
-            if self._suppressed:
-                return
             normalized = _normalize_key(key)
+            if self._suppressed:
+                if not injected:
+                    self._pressed.discard(normalized)
+                    if normalized in self._hotkey_keys:
+                        self._released_while_suppressed = True
+                return
             self._pressed.discard(normalized)
             was_activated = self._activated
+            if self._mode == "toggle" and normalized in self._hotkey_keys:
+                self._activated = False
             # Cancel pending debounce if key released before it fires
             if self._debounce_timer is not None:
                 self._debounce_timer.cancel()
@@ -279,6 +372,7 @@ class WSLHotkeyListener:
         self._process: Any = None
         self._thread: threading.Thread | None = None
         self._running = False
+        self._active = False  # Recording was started by this listener
         self._lang_vk_codes: list[int] | None = None
         self._on_language_cycle = on_language_cycle
         if language_key_str and on_language_cycle:
@@ -352,7 +446,6 @@ class WSLHotkeyListener:
 
     def _read_loop(self) -> None:
         """Read PRESS/RELEASE/LANG events from PowerShell subprocess."""
-        active = False
         while self._running:
             proc = self._process
             if not proc or not proc.stdout:
@@ -364,7 +457,9 @@ class WSLHotkeyListener:
                 continue
 
             with self._lock:
-                if self._suppressed:
+                # Never drop the release that ends a hold: it would leave the mic on.
+                ends_hold = self._mode == "hold" and self._active and line == "RELEASE"
+                if self._suppressed and not ends_hold:
                     continue
 
             if line == "LANG":
@@ -374,16 +469,18 @@ class WSLHotkeyListener:
 
             if self._mode == "hold":
                 if line == "PRESS":
+                    self._active = True
                     self._on_start()
                 elif line == "RELEASE":
+                    self._active = False
                     self._on_stop()
             else:  # toggle
                 if line == "PRESS":
-                    if active:
-                        active = False
+                    if self._active:
+                        self._active = False
                         self._on_stop()
                     else:
-                        active = True
+                        self._active = True
                         self._on_start()
 
     def stop(self) -> None:
@@ -399,6 +496,14 @@ class WSLHotkeyListener:
                 self._process.wait(timeout=10)
             self._process = None
         log.debug("WSL hotkey listener stopped")
+
+    def reset_toggle(self) -> None:
+        """Forget toggle state: the app is no longer recording."""
+        if self._mode == "toggle":
+            self._active = False
+
+    def wait_released(self, timeout: float = 1.0) -> None:
+        """No-op: the app already waits for the hold to end."""
 
     def suppress(self) -> None:
         with self._lock:

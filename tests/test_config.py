@@ -610,3 +610,18 @@ def test_vad_config_roundtrip(tmp_path: Path) -> None:
     assert rebuilt.vad.enabled is True
     assert rebuilt.vad.threshold == 0.7
     assert rebuilt.vad.silence_duration == 5.0
+
+
+@pytest.mark.parametrize("key", ["ctrl+foo", "", "insert", "ctrl+"])
+def test_invalid_hotkey_rejected(tmp_path: Path, key: str) -> None:
+    """A hotkey the listener can't parse is refused when saving, not at worker start."""
+    cfg = tmp_path / "config.toml"
+    cfg.write_text(f'[hotkey]\nkey = "{key}"\n[whisper]\nmanaged = false\n')
+    with pytest.raises(ValueError, match="Invalid hotkey.key"):
+        load_config(str(cfg))
+
+
+def test_empty_language_key_means_no_shortcut(tmp_path: Path) -> None:
+    cfg = tmp_path / "config.toml"
+    cfg.write_text('[hotkey]\nlanguage_key = ""\n[whisper]\nmanaged = false\n')
+    assert load_config(str(cfg)).hotkey.language_key == ""

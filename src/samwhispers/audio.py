@@ -71,6 +71,9 @@ class AudioRecorder:
         self._on_auto_stop = on_auto_stop
         self._on_level = on_level
         self._lock = threading.Lock()
+        # Serializes start()/stop() so a stop can't halt a stream that a new
+        # recording just restarted. Never taken by the audio callback.
+        self._transition_lock = threading.RLock()
         self._recording = False
         self._frames: deque[np.ndarray] = deque()
         self._stream: Any = None
@@ -147,7 +150,11 @@ class AudioRecorder:
 
     def start(self) -> None:
         """Open audio stream and begin recording."""
-        import sounddevice as sd  # type: ignore[import-untyped]
+        with self._transition_lock:
+            self._start()
+
+    def _start(self) -> None:
+        import sounddevice as sd
 
         with self._lock:
             if self._recording or self._closed:
@@ -227,6 +234,10 @@ class AudioRecorder:
 
     def stop(self) -> bytes:
         """Stop recording and return WAV bytes. Returns b'' if not recording."""
+        with self._transition_lock:
+            return self._stop()
+
+    def _stop(self) -> bytes:
         with self._lock:
             if not self._recording:
                 return b""
@@ -268,11 +279,11 @@ class AudioRecorder:
         with self._lock:
             if not self._frames:
                 return np.zeros(0, dtype=np.float32)
+            frames: list[np.ndarray] = []
             if max_samples <= 0:
                 frames = list(self._frames)
             else:
                 # Walk backwards to collect enough frames for max_samples
-                frames: list[np.ndarray] = []
                 total = 0
                 for f in reversed(self._frames):
                     frames.append(f)

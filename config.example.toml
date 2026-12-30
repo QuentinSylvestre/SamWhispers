@@ -20,8 +20,7 @@ accent = "fr"                   # Your native language code for accent biasing (
                                 # a French speaker dictating in English). Biases Whisper toward
                                 # recognizing accented speech. Suppressed when the active
                                 # language matches the accent code.
-accent_prompt = "The speaker has a French accent. Soft 'h' sounds, rolled 'r', 'th' may sound like 'z' or 's', vowel sounds shifted toward French phonology."
-                                # Custom accent prompt (overrides the generic template).
+accent_prompt = ""              # Custom accent prompt. Empty = the default for the accent.
                                 # Requires accent to be set.
 
 [audio]
@@ -70,8 +69,8 @@ words = []
 enabled = true          # Remove filler words from transcription
 use_builtins = true     # Include built-in filler lists (English + French)
 words = []              # Additional filler words to remove (elongated variants auto-detected)
-# Built-in English: um, uh, hmm, mm, mhm, mmm, ah, oh, er
-# Built-in French: euh, bah, beh, ben, hein, mmh, mh, pfff
+# Built-in English: um, uh, hmm, mhm
+# Built-in French: euh, heu, mmh, pfff
 
 [snippets]
 enabled = true              # Master toggle for snippet expansion

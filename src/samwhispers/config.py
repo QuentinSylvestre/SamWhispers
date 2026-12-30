@@ -229,6 +229,16 @@ LANGUAGE_NAMES: dict[str, str] = {
 }
 
 
+# Default accent prompts, used when whisper.accent_prompt is empty. Accents not
+# listed here get a one-line generic prompt.
+ACCENT_PROMPTS: dict[str, str] = {
+    "fr": (
+        "The speaker has a French accent. Soft 'h' sounds, rolled 'r', 'th' may sound like "
+        "'z' or 's', vowel sounds shifted toward French phonology."
+    ),
+}
+
+
 @dataclass
 class HotkeyConfig:
     key: str = "ctrl+shift+space"
@@ -306,9 +316,11 @@ class VocabularyConfig:
     languages: dict[str, list[str]] = field(default_factory=dict)
 
 
+# Only sounds that are never words, names or units: "ben", "er" or "mm" would
+# delete Ben, the ER and millimetres. Users can add those via filler.words.
 BUILTIN_FILLERS: dict[str, list[str]] = {
-    "en": ["um", "uh", "hmm", "mm", "mhm", "mmm", "ah", "oh", "er"],
-    "fr": ["euh", "bah", "beh", "ben", "hein", "mmh", "mh", "pfff"],
+    "en": ["um", "uh", "hmm", "mhm"],
+    "fr": ["euh", "heu", "mmh", "pfff"],
 }
 
 
@@ -426,6 +438,18 @@ def _validate(config: AppConfig) -> None:
         raise ValueError(
             f"Invalid hotkey mode {config.hotkey.mode!r}, must be one of {_VALID_MODES}"
         )
+    from samwhispers.hotkeys import check_hotkey
+
+    for name, value in (("key", config.hotkey.key), ("language_key", config.hotkey.language_key)):
+        if name == "language_key" and not value:
+            continue  # empty = no language shortcut
+        try:
+            check_hotkey(value)
+        except ValueError as exc:
+            raise ValueError(
+                f"Invalid hotkey.{name} {value!r}: {exc}. "
+                "Use names joined with '+', e.g. ctrl+shift+space or ctrl+alt+r."
+            ) from None
     if not config.whisper.languages:
         raise ValueError("whisper.languages must contain at least one entry")
     for lang in config.whisper.languages:

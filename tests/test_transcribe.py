@@ -296,3 +296,12 @@ def test_transcribe_verbose_multi_segment() -> None:
     assert len(result.words) == 4
     assert result.words[2].word == "foo"
     assert result.words[3].start == 1.5
+
+
+@respx.mock
+def test_words_split_across_lines_are_rejoined(client: WhisperClient) -> None:
+    """whisper-server can break a line inside a word; only real new words keep a gap."""
+    respx.post("http://localhost:8080/inference").mock(
+        return_value=httpx.Response(200, json={"text": " donc regard\nent la carte\n et rient\n"})
+    )
+    assert client.transcribe(b"fake-wav") == "donc regardent la carte\n et rient"
