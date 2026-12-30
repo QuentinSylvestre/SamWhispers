@@ -90,7 +90,7 @@ def test_index_accessibility_semantics(client_and_sup: tuple[TestClient, FakeSup
     assert 'role="navigation"' in html
     assert 'aria-label="Settings sections"' in html
     # Nav items are keyboard-reachable links (have href)
-    assert 'href="#general"' in html
+    assert 'href="#settings"' in html
     assert 'href="#history"' in html
     # Toast has aria-live for screen reader announcements
     assert 'aria-live="assertive"' in html

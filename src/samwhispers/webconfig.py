@@ -73,16 +73,18 @@ def list_whisper_models(config_path: Path | str | None = None) -> list[dict[str,
         try:
             if directory.is_dir():
                 for f in sorted(directory.glob("*.bin")):
-                    if f.name == VAD_ARTIFACT.filename:
-                        continue  # the silence filter, not a speech model
+                    # Not speech models: the silence filter, and whisper.cpp's test stubs
+                    if f.name == VAD_ARTIFACT.filename or f.name.startswith("for-tests-"):
+                        continue
                     found[str(f.resolve())] = f.name
         except OSError:
             continue
-    # Ensure the current selection is present even if missing on disk.
-    configured = str(model_path)
-    if configured and str(model_path.resolve()) not in found:
-        found.setdefault(configured, f"{model_path.name} (configured)")
-    return [{"path": p, "label": label} for p, label in found.items()]
+    # The current selection is always present, spelled as in the config so the
+    # picker can select it.
+    configured = cfg.whisper.model_path
+    label = found.pop(str(model_path.resolve()), None)
+    found[configured] = label or f"{model_path.name} (not found)"
+    return [{"path": p, "label": label} for p, label in sorted(found.items(), key=lambda m: m[1])]
 
 
 def resolve_config_path() -> Path:

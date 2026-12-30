@@ -10,6 +10,7 @@ import respx
 
 from samwhispers.models import WHISPER_CPP_MODELS, ModelDownloader
 from samwhispers.model_manifest import WHISPER_MANIFEST
+from samwhispers.model_manifest import VAD_ARTIFACT
 from samwhispers.webconfig import list_whisper_models, save_config_dict
 
 
@@ -79,9 +80,29 @@ def test_list_whisper_models_finds_bin_files(tmp_path: Path) -> None:
         {"whisper": {"managed": False, "model_path": str(models_dir / "ggml-base.en.bin")}},
         config,
     )
-    found = {m["label"] for m in list_whisper_models(config)}
-    assert "ggml-base.en.bin" in found
-    assert "ggml-small.bin" in found
+    (models_dir / VAD_ARTIFACT.filename).write_bytes(b"x")  # not speech models
+    (models_dir / "for-tests-ggml-tiny.bin").write_bytes(b"x")
+    assert [m["label"] for m in list_whisper_models(config)] == [
+        "ggml-base.en.bin",
+        "ggml-small.bin",
+    ]
+
+
+def test_configured_model_is_listed_as_spelled_in_the_config(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Otherwise the page's picker can't select it and would save another path."""
+    monkeypatch.chdir(tmp_path)
+    config = tmp_path / "config.toml"
+    save_config_dict({"whisper": {"managed": False, "model_path": "models/ggml-base.bin"}}, config)
+    assert list_whisper_models(config) == [
+        {"path": "models/ggml-base.bin", "label": "ggml-base.bin (not found)"}
+    ]
+    (tmp_path / "models").mkdir()
+    (tmp_path / "models" / "ggml-base.bin").write_bytes(b"x")
+    assert list_whisper_models(config) == [
+        {"path": "models/ggml-base.bin", "label": "ggml-base.bin"}
+    ]
 
 
 # -- Custom model download tests --

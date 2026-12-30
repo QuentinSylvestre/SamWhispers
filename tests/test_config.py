@@ -513,3 +513,15 @@ def test_empty_language_key_means_no_shortcut(tmp_path: Path) -> None:
     cfg = tmp_path / "config.toml"
     cfg.write_text('[hotkey]\nlanguage_key = ""\n[whisper]\nmanaged = false\n')
     assert load_config(str(cfg)).hotkey.language_key == ""
+
+
+@pytest.mark.parametrize(
+    "setting", ["audio.max_duration", "audio.sample_rate", "inject.paste_delay"]
+)
+def test_negative_numbers_rejected_by_name(tmp_path: Path, setting: str) -> None:
+    """The settings page finds the field to show from the name in the message."""
+    section, key = setting.split(".")
+    cfg = tmp_path / "config.toml"
+    cfg.write_text(f"[whisper]\nmanaged = false\n[{section}]\n{key} = -1\n")
+    with pytest.raises(ValueError, match=setting):
+        load_config(cfg)

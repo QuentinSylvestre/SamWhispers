@@ -414,7 +414,8 @@ def _validate(config: AppConfig) -> None:
     for lang in config.whisper.languages:
         if lang not in WHISPER_LANGUAGES:
             raise ValueError(
-                f"Invalid language {lang!r}, must be 'auto' or a whisper.cpp language code"
+                f"Invalid language {lang!r} in whisper.languages, "
+                "must be 'auto' or a whisper.cpp language code"
             )
     # Validate server_url scheme and port
     from urllib.parse import urlparse
@@ -454,6 +455,12 @@ def _validate(config: AppConfig) -> None:
                 f"whisper.model_path not found: {model_path.resolve()}. "
                 "Download a model first (see README) or set whisper.managed = false."
             )
+    if config.audio.sample_rate <= 0:
+        raise ValueError(f"audio.sample_rate must be > 0, got {config.audio.sample_rate}")
+    if config.audio.max_duration <= 0:
+        raise ValueError(f"audio.max_duration must be > 0 seconds, got {config.audio.max_duration}")
+    if config.inject.paste_delay < 0:
+        raise ValueError(f"inject.paste_delay must be >= 0, got {config.inject.paste_delay}")
     if config.cleanup.provider not in _VALID_PROVIDERS:
         raise ValueError(
             f"Invalid cleanup provider {config.cleanup.provider!r}, "

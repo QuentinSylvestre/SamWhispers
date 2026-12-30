@@ -15,8 +15,10 @@
   --bg: #0D0D14; --surface: #171326; --surface2: #211d36; --border: #2f2a45;
   --fg: #F0EEFF; --muted: #8D8D96; --accent: #42D86B; --accent2: #6F63C6;
   --danger: #FF4B55; --amber: #FFB238; --radius: 10px; --sidebar-w: 220px;
+  --header-h: 105px; color-scheme: dark;
 }
 * { box-sizing: border-box; margin: 0; }
+[hidden] { display: none !important; }
 body { background: var(--bg); color: var(--fg);
   font: 15px/1.5 system-ui, -apple-system, Segoe UI, Roboto, sans-serif;
   display: grid; grid-template-columns: var(--sidebar-w) 1fr;
@@ -38,11 +40,9 @@ header h1 { font-size: 18px; font-weight: 600; margin: 0; }
 
 /* Sidebar */
 aside { background: var(--surface); border-right: 1px solid var(--border);
-  padding: 16px 0; overflow-y: auto; position: sticky; top: 53px;
-  height: calc(100vh - 53px); }
+  padding: 16px 0; overflow-y: auto; position: sticky; top: var(--header-h);
+  height: calc(100vh - var(--header-h)); }
 .nav-group { padding: 0 12px; margin-bottom: 16px; }
-.nav-group-label { font-size: 11px; text-transform: uppercase;
-  letter-spacing: .06em; color: var(--muted); padding: 0 8px; margin-bottom: 6px; }
 .nav-item { display: flex; align-items: center; gap: 8px; padding: 8px 12px;
   border-radius: 8px; cursor: pointer; color: var(--muted); font-size: 14px;
   transition: background .1s, color .1s; text-decoration: none; }
@@ -52,7 +52,7 @@ aside { background: var(--surface); border-right: 1px solid var(--border);
 .nav-icon { width: 18px; text-align: center; flex-shrink: 0; }
 
 /* Content */
-.content { padding: 28px 36px; overflow-y: auto; max-width: 780px; }
+.content { padding: 28px 36px 0; min-width: 0; max-width: 780px; }
 .page { display: none; }
 .page.active { display: block; }
 .page-title { font-size: 20px; font-weight: 600; margin-bottom: 4px; }
@@ -65,8 +65,9 @@ aside { background: var(--surface); border-right: 1px solid var(--border);
 
 /* Fields */
 .field { display: grid; grid-template-columns: 200px 1fr; gap: 10px;
-  align-items: center; padding: 8px 0; }
-.field label { font-size: 14px; color: var(--fg); }
+  align-items: start; padding: 8px 0; }
+.field label { font-size: 14px; color: var(--fg); padding-top: 9px; }
+.field:has(input[type=checkbox]) label { padding-top: 0; }
 .hint { color: var(--muted); font-size: 12px; margin-top: 2px; }
 input[type=text], input[type=password], input[type=number], select, textarea {
   width: 100%; background: var(--bg); color: var(--fg); border: 1px solid var(--border);
@@ -76,6 +77,14 @@ input:focus, select:focus, textarea:focus { outline: none;
 textarea { min-height: 64px; resize: vertical; }
 input[type=checkbox] { width: 18px; height: 18px; accent-color: var(--accent2); }
 .stack { display: flex; flex-direction: column; gap: 6px; }
+
+[aria-invalid=true] { border-color: var(--danger) !important; }
+summary { cursor: pointer; }
+summary h3 { display: inline; }
+#modelManager summary { color: var(--muted); font-size: 13px; }
+#advanced h4 { font-size: 13px; font-weight: 600; margin: 22px 0 2px;
+  padding-top: 16px; border-top: 1px solid var(--border); }
+.save-msg.err { color: var(--danger); font-size: 13px; }
 
 /* Actions */
 .actions { display: flex; gap: 8px; flex-wrap: wrap; margin-bottom: 20px; }
@@ -89,7 +98,7 @@ button.primary:disabled { opacity: .5; cursor: default; }
 /* Save bar */
 .savebar { position: sticky; bottom: 0; background: var(--bg);
   padding: 14px 0; border-top: 1px solid var(--border);
-  display: flex; gap: 10px; align-items: center; }
+  display: flex; gap: 10px; align-items: center; z-index: 5; }
 
 /* Toast */
 .toast { position: fixed; bottom: 20px; left: 50%; transform: translateX(-50%);
@@ -134,11 +143,11 @@ button.primary:disabled { opacity: .5; cursor: default; }
 /* Responsive */
 @media (max-width: 768px) {
   body { grid-template-columns: 1fr; }
-  aside { position: fixed; left: -100%; width: 260px; top: 53px; height: calc(100vh - 53px);
+  aside { position: fixed; left: -100%; width: 260px; top: var(--header-h); height: calc(100vh - var(--header-h));
     z-index: 20; transition: left .2s; }
   aside.open { left: 0; }
   .menu-toggle { display: block; }
-  .content { padding: 20px 16px; }
+  .content { padding: 20px 16px 0; }
   .field { grid-template-columns: 1fr; }
 }
 @media (min-width: 769px) { .menu-toggle { display: none; } }
@@ -148,22 +157,14 @@ button.primary:disabled { opacity: .5; cursor: default; }
 
 <header>
   <button class="menu-toggle" id="menuToggle" aria-label="Toggle menu">&#9776;</button>
-  <h1><img class="brand-logo" src="/static/logo/samwhispers-wordmark-dark.png" alt="SamWhispers" height="96" onclick="document.querySelector('.nav-item[data-page=&quot;general&quot;]').click()" /></h1>
+  <h1><img class="brand-logo" src="/static/logo/samwhispers-wordmark-dark.png" alt="SamWhispers" height="96" onclick="document.querySelector('.nav-item[data-page=&quot;settings&quot;]').click()" /></h1>
   <span class="status-pill" aria-live="polite"><span class="dot" id="statusDot"></span><span id="statusText">…</span></span>
 </header>
 
 <aside id="sidebar">
   <nav role="navigation" aria-label="Settings sections">
     <div class="nav-group">
-      <div class="nav-group-label">Configuration</div>
-      <a class="nav-item active" href="#general" data-page="general"><span class="nav-icon">⚙</span>General</a>
-      <a class="nav-item" href="#whisper" data-page="whisper"><span class="nav-icon">🎙</span>Whisper engine</a>
-      <a class="nav-item" href="#ai" data-page="ai"><span class="nav-icon">✦</span>AI processing</a>
-      <a class="nav-item" href="#output" data-page="output"><span class="nav-icon">⎘</span>Output &amp; text</a>
-      <a class="nav-item" href="#snippets" data-page="snippets"><span class="nav-icon">✂</span>Snippets</a>
-    </div>
-    <div class="nav-group">
-      <div class="nav-group-label">Data</div>
+      <a class="nav-item active" href="#settings" data-page="settings"><span class="nav-icon">⚙</span>Settings</a>
       <a class="nav-item" href="#history" data-page="history"><span class="nav-icon">⏱</span>History</a>
       <a class="nav-item" href="#logs" data-page="logs"><span class="nav-icon">≡</span>Logs</a>
     </div>
@@ -179,10 +180,10 @@ button.primary:disabled { opacity: .5; cursor: default; }
   <button onclick="loadAll()" style="margin-top:8px">Retry</button>
 </div>
 
-<!-- General -->
-<div class="page active" id="page-general">
-  <h2 class="page-title">General</h2>
-  <p class="page-desc">Hotkeys, startup behavior, and display settings.</p>
+<!-- Settings -->
+<div class="page active" id="page-settings">
+  <h2 class="page-title">Settings</h2>
+  <p class="page-desc">Press the record key, speak, and the text is typed where your cursor is.</p>
 
   <div class="actions">
     <button id="btnPause">Pause</button>
@@ -191,182 +192,143 @@ button.primary:disabled { opacity: .5; cursor: default; }
     <button id="btnReload">Reload from disk</button>
   </div>
 
-  <div class="card" id="autostartSection" hidden>
-    <h3>Startup</h3>
-    <div class="field"><label>Start at login</label><input type="checkbox" id="autostartToggle" /></div>
-    <div class="hint">Launches SamWhispers automatically when you log in (applies immediately)</div>
+  <div class="card">
+    <h3>Recording</h3>
+    <div class="field"><label>Record key</label><input type="text" data-path="hotkey.key" /></div>
+    <div class="field"><label>How it works</label><select data-path="hotkey.mode" data-meta="modes"></select></div>
+    <div class="field"><label>Show overlay</label>
+      <div class="stack">
+        <input type="checkbox" data-path="overlay.enabled" data-type="bool" />
+        <div class="hint">Moving bars while you speak, a spinner while the text is prepared.</div>
+      </div>
+    </div>
+    <div class="field" id="autostartSection" hidden><label>Start at login</label>
+      <div class="stack">
+        <input type="checkbox" id="autostartToggle" />
+        <div class="hint">Applies immediately, no need to save.</div>
+      </div>
+    </div>
   </div>
 
   <div class="card">
-    <h3>Hotkey</h3>
-    <div class="field"><label>Trigger key</label><input type="text" data-path="hotkey.key" /></div>
-    <div class="field"><label>Mode</label><select data-path="hotkey.mode" data-meta="modes"></select></div>
-    <div class="field"><label>Language switch key</label><input type="text" data-path="hotkey.language_key" /></div>
+    <h3>Speech recognition</h3>
+    <div class="field" data-show-when="whisper.managed=true"><label>Runs on</label>
+      <div class="stack">
+        <select data-path="whisper.server_bin" data-models="servers"></select>
+        <div class="hint">On the processor, pick a small model (base or small): large ones take far longer than you speak.</div>
+      </div>
+    </div>
+    <div class="field" data-show-when="whisper.managed=true"><label>Model</label>
+      <div class="stack">
+        <select data-path="whisper.model_path" data-models="whisper"></select>
+        <span class="hint" id="dlStatus"></span>
+        <details id="modelManager">
+          <summary>Get or delete models</summary>
+          <input type="text" id="modelSearch" aria-label="Search models" placeholder="Search models…" style="margin:10px 0" />
+          <div id="modelList" class="model-list-scroll"></div>
+          <button id="btnDiscoverModels" class="secondary" style="margin-top:10px;width:100%">Browse more models</button>
+          <div id="discoveryPanel" style="display:none;margin-top:10px">
+            <div id="discoveryStatus"></div>
+            <div id="discoveryList" class="model-list-scroll"></div>
+          </div>
+        </details>
+      </div>
+    </div>
+    <div class="hint" data-show-when="whisper.managed=false">Using the whisper-server set in config.toml (server_url); SamWhispers does not start it.</div>
+    <div class="field"><label>Languages</label>
+      <div class="stack">
+        <input type="text" data-path="whisper.languages" data-type="list" />
+        <div class="hint">"auto" detects the language. List several to switch between them, e.g. auto, en, fr.</div>
+      </div>
+    </div>
+    <div class="field"><label>Language key</label>
+      <div class="stack">
+        <input type="text" data-path="hotkey.language_key" />
+        <div class="hint">Goes to the next language. Only used when you list several.</div>
+      </div>
+    </div>
+    <div class="field"><label>Your accent</label>
+      <div class="stack">
+        <select data-path="whisper.accent" data-meta="languages" data-allow-empty="1"></select>
+        <div class="hint">Your native language, when you dictate in another one.</div>
+      </div>
+    </div>
   </div>
 
   <div class="card">
-    <h3>On-screen indicator</h3>
-    <div class="field"><label>Show overlay</label><input type="checkbox" data-path="overlay.enabled" data-type="bool" /></div>
-    <div class="hint">Animated bars while recording, spinner while transcribing</div>
+    <h3>Text</h3>
+    <div class="field"><label>Vocabulary</label>
+      <div class="stack">
+        <textarea data-path="vocabulary.words" data-type="list"></textarea>
+        <div class="hint">Names and terms it should recognize, separated by commas or new lines.</div>
+      </div>
+    </div>
+    <div class="field"><label>Remove filler words</label>
+      <div class="stack">
+        <input type="checkbox" data-path="filler.enabled" data-type="bool" />
+        <div class="hint">um, uh, hmm, mhm, euh, heu, mmh, pfff</div>
+      </div>
+    </div>
+    <div class="field"><label>Add after the text</label><select data-path="postprocess.trailing" data-meta="trailing"></select></div>
   </div>
 
-  <div class="card">
-    <h3>Audio capture</h3>
-    <div class="field"><label>Sample rate</label><input type="number" data-path="audio.sample_rate" data-type="number" /></div>
-    <div class="field"><label>Max duration (s)</label><input type="number" step="any" data-path="audio.max_duration" data-type="number" /></div>
-    <div class="field"><label>Keep stream open</label><input type="checkbox" data-path="audio.keep_stream_open" data-type="bool" /><div class="hint">Keep mic handle open between recordings for instant start (mic stays "in use")</div></div>
-  </div>
+  <details class="card" id="advanced">
+    <summary><h3>Advanced</h3></summary>
+
+    <h4>Snippets</h4>
+    <div class="hint">Say the trigger, get the saved text.</div>
+    <div class="field"><label>Use snippets</label><input type="checkbox" data-path="snippets.enabled" data-type="bool" /></div>
+    <div id="snippetsEditor" data-show-when="snippets.enabled=true">
+      <div class="field"><label>Listen for triggers</label>
+        <div class="stack">
+          <input type="checkbox" data-path="snippets.bias_recognition" data-type="bool" />
+          <div class="hint">Adds the triggers to the vocabulary, so they are recognized better.</div>
+        </div>
+      </div>
+      <table id="snippetsTable" style="width:100%;border-collapse:collapse">
+        <thead><tr>
+          <th style="text-align:left;padding:6px 8px;border-bottom:1px solid var(--border);width:35%">Trigger</th>
+          <th style="text-align:left;padding:6px 8px;border-bottom:1px solid var(--border)">Text</th>
+          <th style="width:40px"></th>
+        </tr></thead>
+        <tbody id="snippetsBody"></tbody>
+      </table>
+      <button id="btnAddSnippet" style="margin-top:10px">+ Add snippet</button>
+    </div>
+
+    <h4>AI cleanup and translation</h4>
+    <div class="hint">Sends your text to OpenAI or Anthropic. Without these, nothing leaves your computer.</div>
+    <div class="field"><label>Clean up the text</label><input type="checkbox" data-path="cleanup.enabled" data-type="bool" /></div>
+    <div class="field"><label>Translate the text</label><input type="checkbox" data-path="translation.enabled" data-type="bool" /></div>
+    <div class="field" data-show-when="translation.enabled=true"><label>Translate to</label><select data-path="translation.target_language" data-meta="languages" data-exclude-auto="1"></select></div>
+    <div class="field" data-show-when="cleanup.enabled=true|translation.enabled=true"><label>Provider</label><select data-path="cleanup.provider" data-meta="providers"></select></div>
+    <div data-show-when="cleanup.enabled=true|translation.enabled=true">
+      <div class="field" data-show-when="cleanup.provider=openai"><label>OpenAI API key</label><input type="password" autocomplete="off" data-path="cleanup.openai.api_key" /></div>
+      <div class="field" data-show-when="cleanup.provider=openai"><label>OpenAI model</label><input type="text" data-path="cleanup.openai.model" /></div>
+      <div class="field" data-show-when="cleanup.provider=anthropic"><label>Anthropic API key</label><input type="password" autocomplete="off" data-path="cleanup.anthropic.api_key" /></div>
+      <div class="field" data-show-when="cleanup.provider=anthropic"><label>Anthropic model</label><input type="text" data-path="cleanup.anthropic.model" /></div>
+    </div>
+
+    <h4>Fine tuning</h4>
+    <div class="field" data-show-when="whisper.accent=!empty"><label>Accent description</label>
+      <div class="stack">
+        <textarea data-path="whisper.accent_prompt"></textarea>
+        <div class="hint">Leave empty to use the one shown in grey. Emptied when you change your accent.</div>
+      </div>
+    </div>
+    <div class="field" data-show-when="filler.enabled=true"><label>More filler words</label><textarea data-path="filler.words" data-type="list"></textarea></div>
+    <div class="field"><label>Longest recording (s)</label><input type="number" min="1" step="any" data-path="audio.max_duration" data-type="number" /></div>
+    <div class="field"><label>Keep microphone open</label>
+      <div class="stack">
+        <input type="checkbox" data-path="audio.keep_stream_open" data-type="bool" />
+        <div class="hint">Starts recording instantly.</div>
+      </div>
+    </div>
+  </details>
 
   <div class="savebar">
     <button class="primary" id="btnSave">Save</button>
-    <span class="hint" id="saveHint">The worker restarts automatically when a change requires it.</span>
-  </div>
-</div>
-
-<!-- Whisper Engine -->
-<div class="page" id="page-whisper">
-  <h2 class="page-title">Whisper engine</h2>
-  <p class="page-desc">Local transcription server, model selection, and language settings.</p>
-
-  <div class="card">
-    <h3>Server</h3>
-    <div class="field"><label>Server URL</label><input type="text" data-path="whisper.server_url" /></div>
-    <div class="field"><label>Manage server</label><input type="checkbox" data-path="whisper.managed" data-type="bool" /></div>
-    <div class="hint">When enabled, SamWhispers starts and stops whisper-server for you</div>
-    <div class="field" data-show-when="whisper.managed=true"><label>Runs on</label>
-      <div class="stack">
-        <select data-models="servers" data-fill="whisper.server_bin" data-empty="detected engines"></select>
-        <input type="text" data-path="whisper.server_bin" aria-label="Server binary path" placeholder="server binary path" />
-      </div>
-    </div>
-    <div class="hint" data-show-when="whisper.managed=true">On the processor, pick a small model below (base or small): large ones take far longer than you speak.</div>
-  </div>
-
-  <div class="card">
-    <h3>Model</h3>
-    <div class="field"><label>Active model</label>
-      <div class="stack">
-        <select id="activeModelSelect" data-fill="whisper.model_path"></select>
-        <input type="text" data-path="whisper.model_path" placeholder="model path" />
-      </div>
-    </div>
-    <span class="hint" id="dlStatus"></span>
-    <div style="border-top:1px solid var(--border);margin-top:14px;padding-top:14px">
-      <input type="text" id="modelSearch" placeholder="Search models…" style="margin-bottom:10px" />
-      <div id="modelList" class="model-list-scroll"></div>
-      <button id="btnDiscoverModels" class="secondary" style="margin-top:10px;width:100%">Browse more models</button>
-      <div id="discoveryPanel" style="display:none;margin-top:10px">
-        <div id="discoveryStatus"></div>
-        <div id="discoveryList" class="model-list-scroll"></div>
-      </div>
-    </div>
-  </div>
-
-  <div class="card">
-    <h3>Language</h3>
-    <div class="field"><label>Languages</label><input type="text" data-path="whisper.languages" data-type="list" /></div>
-    <div class="hint">Comma-separated cycle order, e.g. auto, en, fr</div>
-    <div class="field"><label>Accent bias</label><select data-path="whisper.accent" data-meta="languages" data-allow-empty="1"></select></div>
-    <div class="field" data-show-when="whisper.accent=!empty"><label>Accent prompt</label><input type="text" data-path="whisper.accent_prompt" /></div>
-    <div class="hint">Leave empty to use the default shown in grey. Reset when you change the accent.</div>
-  </div>
-
-  <div class="savebar">
-    <button class="primary" id="btnSave2">Save</button>
-    <span class="hint">The worker restarts automatically when a change requires it.</span>
-  </div>
-</div>
-
-<!-- AI Processing -->
-<div class="page" id="page-ai">
-  <h2 class="page-title">AI processing</h2>
-  <p class="page-desc">Text cleanup and translation powered by cloud AI models.</p>
-
-  <div class="card">
-    <h3>AI Cleanup</h3>
-    <div class="field"><label>Enabled</label><input type="checkbox" data-path="cleanup.enabled" data-type="bool" /></div>
-    <div class="hint" data-show-when="cleanup.enabled=false">Enable to configure provider and API key</div>
-    <div class="field" data-show-when="cleanup.enabled=true"><label>Provider</label><select data-path="cleanup.provider" data-meta="providers"></select></div>
-    <div class="field" data-show-when="cleanup.enabled=true&cleanup.provider=openai"><label>OpenAI API key</label><input type="password" data-path="cleanup.openai.api_key" /></div>
-    <div class="field" data-show-when="cleanup.enabled=true&cleanup.provider=openai"><label>OpenAI model</label><input type="text" data-path="cleanup.openai.model" /></div>
-    <div class="field" data-show-when="cleanup.enabled=true&cleanup.provider=anthropic"><label>Anthropic API key</label><input type="password" data-path="cleanup.anthropic.api_key" /></div>
-    <div class="field" data-show-when="cleanup.enabled=true&cleanup.provider=anthropic"><label>Anthropic model</label><input type="text" data-path="cleanup.anthropic.model" /></div>
-  </div>
-
-  <div class="card">
-    <h3>Translation</h3>
-    <div class="field"><label>Enabled</label><input type="checkbox" data-path="translation.enabled" data-type="bool" /></div>
-    <div class="hint" data-show-when="translation.enabled=false">Uses the AI provider and keys configured above</div>
-    <div class="field" data-show-when="translation.enabled=true"><label>Target language</label><select data-path="translation.target_language" data-meta="languages" data-exclude-auto="1"></select></div>
-  </div>
-
-  <div class="savebar">
-    <button class="primary" id="btnSave3">Save</button>
-    <span class="hint">The worker restarts automatically when a change requires it.</span>
-  </div>
-</div>
-
-<!-- Output & Text -->
-<div class="page" id="page-output">
-  <h2 class="page-title">Output &amp; text</h2>
-  <p class="page-desc">Post-processing, vocabulary biasing, and filler word removal.</p>
-
-  <div class="card">
-    <h3>Post-processing</h3>
-    <div class="field"><label>Collapse newlines</label><input type="checkbox" data-path="postprocess.collapse_newlines" data-type="bool" /></div>
-    <div class="field"><label>Collapse spaces</label><input type="checkbox" data-path="postprocess.collapse_spaces" data-type="bool" /></div>
-    <div class="field"><label>Trim whitespace</label><input type="checkbox" data-path="postprocess.trim" data-type="bool" /></div>
-    <div class="field"><label>Trailing</label><select data-path="postprocess.trailing" data-meta="trailing"></select></div>
-    <div class="field"><label>Paste delay (s)</label><input type="number" step="any" data-path="inject.paste_delay" data-type="number" /></div>
-  </div>
-
-  <div class="card">
-    <h3>Vocabulary</h3>
-    <div class="field"><label>Global words</label><textarea data-path="vocabulary.words" data-type="list"></textarea></div>
-    <div class="hint">Comma or newline separated — biases Whisper toward these terms</div>
-  </div>
-
-  <div class="card">
-    <h3>Filler word removal</h3>
-    <div class="field"><label>Enabled</label><input type="checkbox" data-path="filler.enabled" data-type="bool" /></div>
-    <div class="field" data-show-when="filler.enabled=true"><label>Use built-in fillers</label><input type="checkbox" data-path="filler.use_builtins" data-type="bool" /></div>
-    <div class="field" data-show-when="filler.enabled=true"><label>Custom fillers</label><textarea data-path="filler.words" data-type="list"></textarea></div>
-  </div>
-
-  <div class="savebar">
-    <button class="primary" id="btnSave4">Save</button>
-    <span class="hint">The worker restarts automatically when a change requires it.</span>
-  </div>
-</div>
-
-<!-- Snippets -->
-<div class="page" id="page-snippets">
-  <h2 class="page-title">Snippets</h2>
-  <p class="page-desc">Trigger phrases that expand to saved text (voice text expansion).</p>
-
-  <div class="card">
-    <h3>Settings</h3>
-    <div class="field"><label>Enabled</label><input type="checkbox" data-path="snippets.enabled" data-type="bool" /></div>
-    <div class="field"><label>Add to vocabulary</label><input type="checkbox" data-path="snippets.bias_recognition" data-type="bool" /></div>
-    <div class="hint">Adds snippet triggers to Whisper vocabulary for better recognition</div>
-  </div>
-
-  <div class="card">
-    <h3>Trigger &rarr; Expansion</h3>
-    <table id="snippetsTable" style="width:100%;border-collapse:collapse">
-      <thead><tr>
-        <th style="text-align:left;padding:6px 8px;border-bottom:1px solid var(--border)">Trigger</th>
-        <th style="text-align:left;padding:6px 8px;border-bottom:1px solid var(--border)">Expansion</th>
-        <th style="width:40px"></th>
-      </tr></thead>
-      <tbody id="snippetsBody"></tbody>
-    </table>
-    <button id="btnAddSnippet" style="margin-top:10px">+ Add snippet</button>
-  </div>
-
-  <div class="savebar">
-    <button class="primary" id="btnSaveSnippets">Save</button>
-    <span class="hint">The worker restarts automatically when a change requires it.</span>
+    <span class="hint save-msg" role="status"></span>
   </div>
 </div>
 
@@ -382,7 +344,7 @@ button.primary:disabled { opacity: .5; cursor: default; }
   </div>
   <div class="savebar">
     <button class="primary" id="btnSaveHistory">Save</button>
-    <span class="hint">The worker restarts automatically when a change requires it.</span>
+    <span class="hint save-msg" role="status"></span>
   </div>
   <div class="histbar">
     <input type="text" id="histSearch" placeholder="Search transcriptions…" />
@@ -508,12 +470,18 @@ function openPageFromHash() {
 window.addEventListener("hashchange", openPageFromHash);
 
 // --- Config rendering ---
+const LABELS = {
+  hold: "Hold the key while speaking", toggle: "Press to start, press again to stop",
+  none: "Nothing", space: "Space", newline: "New line", double_newline: "Empty line", tab: "Tab",
+  openai: "OpenAI", anthropic: "Anthropic",
+};
+
 function fillSelect(el) {
   const items = state.meta[el.dataset.meta] || [];
   el.innerHTML = "";
   if (el.dataset.allowEmpty) el.add(new Option("(none)", ""));
   for (const it of items) {
-    if (typeof it === "string") el.add(new Option(it, it));
+    if (typeof it === "string") el.add(new Option(LABELS[it] || it, it));
     else if (!(el.dataset.excludeAuto && it.code === "auto"))
       el.add(new Option(`${it.name} (${it.code})`, it.code));
   }
@@ -521,13 +489,13 @@ function fillSelect(el) {
 
 function inputValue(path) {
   const el = document.querySelector(`[data-path="${path}"]`);
-  if (!el) return "";
+  if (!el) return String(getPath(state.config, path) ?? "");  // set in config.toml only
   return el.type === "checkbox" ? String(el.checked) : el.value;
 }
 
 function applyVisibility() {
   for (const el of document.querySelectorAll("[data-show-when]")) {
-    const ok = el.dataset.showWhen.split("&").every(cond => {
+    const ok = el.dataset.showWhen.split("|").some(cond => {
       const [path, want] = cond.split("=");
       if (want === "!empty") return inputValue(path) !== "";
       return inputValue(path) === want;
@@ -543,6 +511,7 @@ function render() {
     const type = el.dataset.type;
     if (el.type === "checkbox") el.checked = !!val;
     else if (type === "list") el.value = Array.isArray(val) ? val.join(", ") : "";
+    else if (el.tagName === "SELECT") selectValue(el, val);
     else el.value = val == null ? "" : val;
     if (SECRET_PATHS.includes(el.dataset.path)) {
       el.placeholder = val === SECRET_SENTINEL
@@ -553,6 +522,7 @@ function render() {
   showDefaultAccentPrompt();
   applyVisibility();
   renderSnippets();
+  collect();  // so that how the page spells a value doesn't count as a change
   cleanConfig = JSON.stringify(state.config);
   updateDirtyState();
 }
@@ -565,37 +535,22 @@ function showDefaultAccentPrompt() {
     state.meta.accent_prompts?.[sel.value] || `The speaker has a ${name} accent.`;
 }
 
-function populateActiveModelSelect() {
-  const el = document.getElementById("activeModelSelect");
-  if (!el || !state.models) return;
-  const target = document.querySelector('[data-path="whisper.model_path"]');
-  const cur = target ? target.value : "";
-  el.innerHTML = "";
-  const downloaded = state.models.downloaded || [];
-  const whisperFiles = state.models.whisper || [];
-  if (!downloaded.length) el.add(new Option("\u2014 no models downloaded \u2014", ""));
-  for (const name of downloaded) {
-    const filename = `ggml-${name}.bin`;
-    const entry = whisperFiles.find(f => f.label === filename);
-    const path = entry ? entry.path : "";
-    const opt = new Option(name, path);
-    // Select if current config path contains this model filename
-    if (cur && cur.includes(filename)) opt.selected = true;
-    el.add(opt);
+// Select a value even if it isn't on the list, so saving can't blank it.
+function selectValue(el, value) {
+  value = value ?? "";
+  if (value && ![...el.options].some(o => o.value === value)) {
+    const name = value.split(/[\\/]/).pop();
+    el.add(new Option(state.models && el.dataset.models ? `${name} (not found)` : name, value));
   }
+  el.value = value;
 }
 
-function populateModelSelect(el) {
-  const items = (state.models && state.models[el.dataset.models]) || [];
-  const target = document.querySelector(`[data-path="${el.dataset.fill}"]`);
-  const cur = target ? target.value : "";
+function populatePathSelect(el) {
+  const current = el.value;
   el.innerHTML = "";
-  el.add(new Option(`\u2014 ${el.dataset.empty || "detected models"} \u2014`, ""));
-  for (const it of items) {
-    if (typeof it === "string") el.add(new Option(it, it));
-    else el.add(new Option(it.label, it.path));
-  }
-  el.value = cur;
+  for (const it of state.models[el.dataset.models] || [])
+    el.add(new Option(it.label.replace(/^ggml-(.+)\.bin/, "$1"), it.path));
+  selectValue(el, current);
 }
 
 async function loadModels() {
@@ -606,8 +561,7 @@ async function loadModels() {
     state.models.downloaded = (state.models.downloadable || []).filter(name =>
       (state.models.whisper || []).some(f => f.label === `ggml-${name}.bin`));
   }
-  populateActiveModelSelect();
-  for (const el of document.querySelectorAll("[data-models]")) populateModelSelect(el);
+  for (const el of document.querySelectorAll("[data-models]")) populatePathSelect(el);
   renderModelManager();
 }
 
@@ -694,9 +648,7 @@ async function deleteModel(name) {
     await api("DELETE", "/api/models", { name });
     toast(`Deleted ${name}.`, "ok");
     await loadModels();
-    // Restore focus to models section heading
-    const h = document.querySelector("#page-whisper .page-title");
-    if (h) { h.setAttribute("tabindex", "-1"); h.focus(); }
+    document.querySelector("#modelManager summary").focus();
   } catch (e) { toast("Delete failed: " + e.message, "err"); }
 }
 
@@ -773,7 +725,6 @@ async function deleteCustomModel(filename) {
   } catch (e) { toast("Delete failed: " + e.message, "err"); }
 }
 
-// --- Model select sync ---
 document.querySelector(".content").addEventListener("change", (e) => {
   const sel = e.target;
   if (sel.dataset?.path === "whisper.accent") {
@@ -782,14 +733,7 @@ document.querySelector(".content").addEventListener("change", (e) => {
     showDefaultAccentPrompt();
   }
   applyVisibility();
-  if (sel.dataset && sel.dataset.fill && sel.value) {
-    const target = document.querySelector(`[data-path="${sel.dataset.fill}"]`);
-    if (target) target.value = sel.value;
-  }
-  if (sel.id === "activeModelSelect" && sel.value) {
-    const target = document.querySelector('[data-path="whisper.model_path"]');
-    if (target) target.value = sel.value;
-  }
+  if (sel.dataset?.path === "whisper.model_path") renderModelManager();
 });
 
 // --- Autostart ---
@@ -818,8 +762,7 @@ document.getElementById("autostartToggle").addEventListener("change", async (e) 
 
 // --- Save/Load ---
 function collect() {
-  const scope = document.querySelector(".page.active") || document;
-  for (const el of scope.querySelectorAll("[data-path]")) {
+  for (const el of document.querySelectorAll("[data-path]")) {
     const type = el.dataset.type;
     let val;
     if (el.type === "checkbox") val = el.checked;
@@ -829,40 +772,72 @@ function collect() {
     else val = el.value;
     if (val !== null) setPath(state.config, el.dataset.path, val);
   }
-  if (document.getElementById("page-snippets")?.classList.contains("active")) {
-    collectSnippets();
+  collectSnippets();
+}
+
+function saveMessage(text) {
+  for (const el of document.querySelectorAll(".save-msg")) {
+    el.textContent = redactSecrets(text);
+    el.classList.toggle("err", !!text);
   }
 }
 
-async function save() {
-  // Validate blank numeric fields before save (scoped to active page)
-  const scope = document.querySelector(".page.active") || document;
-  for (const el of scope.querySelectorAll("[data-path][data-type='number']")) {
-    if (el.value.trim() === "" && el.required) {
-      toast(`"${el.closest('.field')?.querySelector('label')?.textContent || el.dataset.path}" cannot be blank.`, "err");
-      el.focus();
-      return;
-    }
-    if (el.value.trim() !== "" && isNaN(Number(el.value))) {
-      toast(`"${el.closest('.field')?.querySelector('label')?.textContent || el.dataset.path}" must be a number.`, "err");
-      el.focus();
-      return;
-    }
+// Say what is wrong, and bring the field into view wherever it is folded away.
+function showProblem(message, el) {
+  toast(message, "err");
+  saveMessage(message);
+  if (!el) return;
+  const page = el.closest(".page");
+  if (!page.classList.contains("active"))
+    document.querySelector(`.nav-item[data-page="${page.id.slice(5)}"]`).click();
+  for (let d = el.closest("details"); d; d = d.parentElement.closest("details")) d.open = true;
+  el.setAttribute("aria-invalid", "true");
+  el.focus();
+}
+
+// The field a server message is about: messages name the setting, e.g. "hotkey.key".
+function fieldFor(message) {
+  let best = null;
+  for (const el of document.querySelectorAll("[data-path]")) {
+    const path = el.dataset.path;
+    if (message.includes(path) && path.length > (best?.dataset.path.length || 0)) best = el;
   }
+  return best;
+}
+
+function findProblem() {
+  for (const el of document.querySelectorAll("[data-path][data-type='number']")) {
+    if (el.value.trim() === "" || isNaN(Number(el.value)))
+      return [`"${el.closest(".field").querySelector("label").textContent}" must be a number.`, el];
+  }
+  const seen = new Set();
+  for (const row of document.querySelectorAll("#snippetsBody tr")) {
+    const trigger = row.querySelector(".sn-trigger"), text = row.querySelector(".sn-expansion");
+    const name = trigger.value.trim();
+    if (!name && text.value) return ["This snippet has no trigger.", trigger];
+    if (name && !text.value) return [`The snippet "${name}" has no text.`, text];
+    if (name && seen.has(name)) return [`Two snippets use the trigger "${name}".`, trigger];
+    seen.add(name);
+  }
+  return null;
+}
+
+async function save() {
+  saveMessage("");
+  const problem = findProblem();
+  if (problem) { showProblem(...problem); return; }
   collect();
   try {
     const sent = JSON.stringify(state.config);
     const r = await api("PUT", "/api/config", state.config);
     cleanConfig = sent;
     updateDirtyState();
-    toast(r.restarted ? "Saved \u2014 worker restarting\u2026" : "Saved.", "ok");
-    if (r.warnings && r.warnings.length) {
-      toast("Warning: " + r.warnings.join(" \u00b7 "), "warn");
-    }
+    if (r.warnings && r.warnings.length) toast("Saved, but: " + r.warnings.join(" \u00b7 "), "warn");
+    else toast(r.restarted ? "Saved \u2014 worker restarting\u2026" : "Saved.", "ok");
     setTransitionPolling();
     loadStatus();
     await loadModels();
-  } catch (e) { toast("Error: " + e.message, "err"); }
+  } catch (e) { showProblem(e.message, fieldFor(e.message)); }
 }
 
 for (const btn of document.querySelectorAll('[id^="btnSave"]')) {
@@ -1070,10 +1045,13 @@ function addSnippetRow(trigger, expansion) {
   const body = document.getElementById("snippetsBody");
   const tr = document.createElement("tr");
   tr.innerHTML =
-    `<td style="padding:4px"><input type="text" class="sn-trigger" value="${esc(trigger || "")}" placeholder="trigger phrase" /></td>` +
-    `<td style="padding:4px"><input type="text" class="sn-expansion" value="${esc(expansion || "")}" placeholder="expansion text" /></td>` +
-    `<td style="padding:4px"><button class="sn-del" title="Delete">&times;</button></td>`;
-  tr.querySelector(".sn-del").addEventListener("click", () => tr.remove());
+    `<td style="padding:4px;vertical-align:top"><input type="text" class="sn-trigger" aria-label="Trigger" placeholder="trigger phrase" /></td>` +
+    `<td style="padding:4px"><textarea class="sn-expansion" rows="1" aria-label="Text" placeholder="text to type"></textarea></td>` +
+    `<td style="padding:4px;vertical-align:top"><button class="sn-del" title="Delete" aria-label="Delete snippet">&times;</button></td>`;
+  // Set as properties: an HTML attribute would lose line breaks
+  tr.querySelector(".sn-trigger").value = trigger;
+  tr.querySelector(".sn-expansion").value = expansion;
+  tr.querySelector(".sn-del").addEventListener("click", () => { tr.remove(); updateDirtyState(); });
   body.appendChild(tr);
 }
 
@@ -1088,7 +1066,10 @@ function collectSnippets() {
   state.config.snippets.items = items;
 }
 
-document.getElementById("btnAddSnippet").addEventListener("click", () => addSnippetRow("", ""));
+document.getElementById("btnAddSnippet").addEventListener("click", () => {
+  addSnippetRow("", "");
+  document.querySelector("#snippetsBody tr:last-child .sn-trigger").focus();
+});
 
 // --- Accessibility: bind labels to inputs ---
 (function() {
@@ -1170,7 +1151,10 @@ function addBulkDeleteUI() {
 addBulkDeleteUI();
 
 // #12 Unsaved-changes indicator (dirty state tracking)
-document.querySelector(".content").addEventListener("input", updateDirtyState);
+document.querySelector(".content").addEventListener("input", (e) => {
+  e.target.removeAttribute("aria-invalid");
+  updateDirtyState();
+});
 document.querySelector(".content").addEventListener("change", updateDirtyState);
 
 function updateDirtyState() {
