@@ -235,7 +235,13 @@ button.primary:disabled { opacity: .5; cursor: default; }
     <div class="field"><label>Server URL</label><input type="text" data-path="whisper.server_url" /></div>
     <div class="field"><label>Manage server</label><input type="checkbox" data-path="whisper.managed" data-type="bool" /></div>
     <div class="hint">When enabled, SamWhispers starts and stops whisper-server for you</div>
-    <div class="field" data-show-when="whisper.managed=true"><label>Server binary</label><input type="text" data-path="whisper.server_bin" /></div>
+    <div class="field" data-show-when="whisper.managed=true"><label>Runs on</label>
+      <div class="stack">
+        <select data-models="servers" data-fill="whisper.server_bin" data-empty="detected engines"></select>
+        <input type="text" data-path="whisper.server_bin" aria-label="Server binary path" placeholder="server binary path" />
+      </div>
+    </div>
+    <div class="hint" data-show-when="whisper.managed=true">On the processor, pick a small model below (base or small): large ones take far longer than you speak.</div>
   </div>
 
   <div class="card">
@@ -662,7 +668,7 @@ function populateModelSelect(el) {
   const target = document.querySelector(`[data-path="${el.dataset.fill}"]`);
   const cur = target ? target.value : "";
   el.innerHTML = "";
-  el.add(new Option("\u2014 detected models \u2014", ""));
+  el.add(new Option(`\u2014 ${el.dataset.empty || "detected models"} \u2014`, ""));
   for (const it of items) {
     if (typeof it === "string") el.add(new Option(it, it));
     else el.add(new Option(it.label, it.path));

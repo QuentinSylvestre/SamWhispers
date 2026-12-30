@@ -880,3 +880,25 @@ def test_serve_works_without_a_terminal(tmp_path: Path, monkeypatch: pytest.Monk
         assert handle.is_ready
     finally:
         handle.shutdown()
+
+
+def test_models_lists_cpu_and_gpu_servers(
+    client_and_sup: tuple[TestClient, FakeSupervisor, Path],
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Both builds are offered, and the configured one keeps its spelling in the config."""
+    client, _, path = client_and_sup
+    monkeypatch.chdir(tmp_path)
+    cpu = tmp_path / "tools/whisper.cpp/build/bin/whisper-server"
+    gpu = tmp_path / "tools/whisper-cuda/whisper-server.exe"
+    for exe in (cpu, gpu):
+        exe.parent.mkdir(parents=True)
+        exe.touch()
+    (gpu.parent / "ggml-cuda.dll").touch()
+    path.write_text(f"[whisper]\nserver_bin = '{gpu}'\n", encoding="utf-8")
+
+    assert client.get("/api/models").json()["servers"] == [
+        {"label": "NVIDIA GPU", "path": str(gpu)},
+        {"label": "Processor (CPU)", "path": "tools/whisper.cpp/build/bin/whisper-server"},
+    ]

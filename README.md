@@ -110,6 +110,9 @@ server_bin = "tools/whisper-cuda/whisper-server.exe"
 model_path = "tools/whisper.cpp/models/ggml-large-v3-turbo.bin"
 ```
 
+You can also switch between processor and GPU in the config UI, under
+**Whisper engine > Runs on**. Pick a small model such as `base` for the processor.
+
 The model uses about 2 GB of GPU memory while SamWhispers runs.
 
 ### WSL

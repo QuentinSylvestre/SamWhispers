@@ -26,6 +26,7 @@ from samwhispers.webconfig import (
     FASTER_WHISPER_MODELS,
     current_app_config,
     list_whisper_models,
+    list_whisper_servers,
     load_config_dict,
     requires_restart,
     sanitize_secret_values,
@@ -324,6 +325,7 @@ def create_app(
             }
         return {
             "whisper": whisper_list,
+            "servers": list_whisper_servers(config_path),
             "faster_whisper": FASTER_WHISPER_MODELS,
             "downloadable": WHISPER_CPP_MODELS,
             "downloaded": downloaded_names,

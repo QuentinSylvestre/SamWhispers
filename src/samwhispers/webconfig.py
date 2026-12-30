@@ -42,6 +42,35 @@ FASTER_WHISPER_MODELS = [
 ]
 
 
+# Where the README has users put each whisper-server build, relative to the project.
+_SERVER_BUILDS = (
+    "tools/whisper.cpp/build/bin/whisper-server",
+    "tools/whisper-cuda/whisper-server.exe",
+)
+
+
+def list_whisper_servers(path: str | Path | None = None) -> list[dict[str, str]]:
+    """whisper-server builds on disk, as ``{"label", "path"}`` for the UI picker.
+
+    The configured one is always included, spelled as in the config so the
+    picker can select it.
+    """
+    from samwhispers.server import _resolve_server_bin
+
+    current = current_app_config(path).whisper.server_bin
+    servers: dict[str, dict[str, str]] = {}
+    for raw in (current, *_SERVER_BUILDS):
+        resolved = Path(_resolve_server_bin(raw))
+        if str(resolved) in servers or not resolved.is_file():
+            continue
+        on_gpu = any(resolved.parent.glob("*ggml-cuda*"))
+        servers[str(resolved)] = {
+            "label": "NVIDIA GPU" if on_gpu else "Processor (CPU)",
+            "path": raw,
+        }
+    return sorted(servers.values(), key=lambda s: s["label"])
+
+
 def list_whisper_models(config_path: Path | str | None = None) -> list[dict[str, str]]:
     """Discover whisper.cpp ``*.bin`` model files near the configured model path.
 
