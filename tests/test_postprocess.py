@@ -8,20 +8,8 @@ from samwhispers.config import BUILTIN_FILLERS, PostprocessConfig
 from samwhispers.postprocess import FillerRemover, SnippetExpander, TextPostprocessor
 
 
-def _make(
-    collapse_newlines: bool = True,
-    collapse_spaces: bool = True,
-    trim: bool = True,
-    trailing: str = "newline",
-) -> TextPostprocessor:
-    return TextPostprocessor(
-        PostprocessConfig(
-            collapse_newlines=collapse_newlines,
-            collapse_spaces=collapse_spaces,
-            trim=trim,
-            trailing=trailing,
-        )
-    )
+def _make(trailing: str = "newline") -> TextPostprocessor:
+    return TextPostprocessor(PostprocessConfig(trailing=trailing))
 
 
 def test_collapse_newlines() -> None:
@@ -35,18 +23,13 @@ def test_collapse_multiple_newlines() -> None:
 
 
 def test_collapse_spaces() -> None:
-    pp = _make(collapse_newlines=False)
+    pp = _make()
     assert pp.normalize("hello   world") == "hello world"
 
 
 def test_trim() -> None:
-    pp = _make(collapse_newlines=False, collapse_spaces=False)
+    pp = _make()
     assert pp.normalize("  hello  ") == "hello"
-
-
-def test_all_disabled_passthrough() -> None:
-    pp = _make(collapse_newlines=False, collapse_spaces=False, trim=False)
-    assert pp.normalize("  hello\n  world  ") == "  hello\n  world  "
 
 
 def test_trailing_newline() -> None:
@@ -105,12 +88,7 @@ def test_whitespace_only_input() -> None:
 def _make_with_filler(words: list[str]) -> TextPostprocessor:
     """Create a TextPostprocessor with filler removal enabled."""
     return TextPostprocessor(
-        PostprocessConfig(
-            collapse_newlines=True,
-            collapse_spaces=True,
-            trim=True,
-            trailing="newline",
-        ),
+        PostprocessConfig(),
         filler_words=words,
     )
 

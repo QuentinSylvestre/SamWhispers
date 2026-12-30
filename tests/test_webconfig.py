@@ -24,8 +24,6 @@ def test_load_defaults_when_no_file(tmp_path: Path) -> None:
     data = load_config_dict(tmp_path / "missing.toml")
     assert data["hotkey"]["key"] == "ctrl+shift+space"
     assert data["whisper"]["languages"] == ["auto"]
-    # Vocabulary is laid out in TOML shape (no "languages" key).
-    assert "languages" not in data["vocabulary"]
     assert data["history"]["enabled"] is True
 
 
@@ -186,17 +184,24 @@ def test_save_then_load_roundtrip(tmp_path: Path) -> None:
     assert reloaded["whisper"]["languages"] == ["en", "fr"]
 
 
-def test_per_language_vocabulary_survives_roundtrip(tmp_path: Path) -> None:
+def test_config_is_backed_up_once_before_old_settings_are_dropped(tmp_path: Path) -> None:
     path = tmp_path / "config.toml"
-    data = load_config_dict(path)
-    data["whisper"]["managed"] = False
-    data["vocabulary"]["words"] = ["Bluetooth"]
-    data["vocabulary"]["en"] = {"words": ["GitHub", "OAuth"]}
-    save_config_dict(data, path)
+    original = "# my notes\n[whisper]\nmanaged = false\n[vad]\nenabled = true\n"
+    path.write_text(original)
+    save_config_dict(load_config_dict(path), path)
+    save_config_dict(load_config_dict(path), path)
+    assert "vad" not in tomllib.loads(path.read_text())
+    assert [p.name for p in tmp_path.iterdir()] == ["config.toml", "config.toml.bak"]
+    assert (tmp_path / "config.toml.bak").read_text() == original
 
-    reloaded = load_config_dict(path)
-    assert reloaded["vocabulary"]["words"] == ["Bluetooth"]
-    assert reloaded["vocabulary"]["en"]["words"] == ["GitHub", "OAuth"]
+
+def test_backup_never_overwrites_an_earlier_one(tmp_path: Path) -> None:
+    path = tmp_path / "config.toml"
+    path.write_text("[whisper]\nmanaged = false\n[vad]\nenabled = true\n")
+    (tmp_path / "config.toml.bak").write_text("mine")
+    save_config_dict(load_config_dict(path), path)
+    assert (tmp_path / "config.toml.bak").read_text() == "mine"
+    assert "vad" in (tmp_path / "config.toml.bak2").read_text()
 
 
 def test_save_rejects_invalid_config(tmp_path: Path) -> None:

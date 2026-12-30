@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import warnings
+import logging
 from pathlib import Path
 
 import pytest
@@ -24,9 +25,6 @@ def test_defaults(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
     assert config.audio.sample_rate == 16000
     assert config.cleanup.enabled is False
     assert config.inject.paste_delay == 0.1
-    assert config.postprocess.collapse_newlines is True
-    assert config.postprocess.collapse_spaces is True
-    assert config.postprocess.trim is True
     assert config.postprocess.trailing == "newline"
 
 
@@ -280,42 +278,12 @@ def test_vocabulary_global_words(tmp_path: Path) -> None:
     assert config.vocabulary.words == ["RSSI", "pynput"]
 
 
-def test_vocabulary_per_language(tmp_path: Path) -> None:
-    """Load config with per-language vocabulary words."""
-    cfg = tmp_path / "config.toml"
-    cfg.write_text(
-        "[whisper]\nmanaged = false\n"
-        '[vocabulary]\nwords = ["RSSI"]\n'
-        '[vocabulary.fr]\nwords = ["BLE"]\n'
-    )
-    config = load_config(cfg)
-    assert config.vocabulary.words == ["RSSI"]
-    assert config.vocabulary.languages["fr"] == ["BLE"]
-
-
-def test_vocabulary_invalid_language(tmp_path: Path) -> None:
-    """Invalid vocabulary language code raises ValueError."""
-    cfg = tmp_path / "config.toml"
-    cfg.write_text('[whisper]\nmanaged = false\n[vocabulary.zzzz]\nwords = ["test"]\n')
-    with pytest.raises(ValueError, match="Invalid vocabulary language"):
-        load_config(cfg)
-
-
-def test_vocabulary_auto_language_rejected(tmp_path: Path) -> None:
-    """Vocabulary language 'auto' is rejected."""
-    cfg = tmp_path / "config.toml"
-    cfg.write_text('[whisper]\nmanaged = false\n[vocabulary.auto]\nwords = ["test"]\n')
-    with pytest.raises(ValueError, match="Invalid vocabulary language"):
-        load_config(cfg)
-
-
 def test_vocabulary_empty_default(tmp_path: Path) -> None:
     """No vocabulary section gives empty defaults."""
     cfg = tmp_path / "config.toml"
     cfg.write_text("[whisper]\nmanaged = false\n")
     config = load_config(cfg)
     assert config.vocabulary.words == []
-    assert config.vocabulary.languages == {}
 
 
 def test_vocabulary_merged_with_defaults(tmp_path: Path) -> None:
@@ -324,19 +292,17 @@ def test_vocabulary_merged_with_defaults(tmp_path: Path) -> None:
     cfg.write_text('[whisper]\nmanaged = false\n[vocabulary]\nwords = ["RSSI"]\n')
     config = load_config(cfg)
     assert config.vocabulary.words == ["RSSI"]
-    assert config.vocabulary.languages == {}
 
 
 # --- Phase 2: Filler config tests ---
 
 
 def test_filler_defaults(tmp_path: Path) -> None:
-    """No [filler] section gives enabled=True, use_builtins=True, words=[]."""
+    """No [filler] section gives enabled=True, words=[]."""
     cfg = tmp_path / "config.toml"
     cfg.write_text("[whisper]\nmanaged = false\n")
     config = load_config(cfg)
     assert config.filler.enabled is True
-    assert config.filler.use_builtins is True
     assert config.filler.words == []
 
 
@@ -356,12 +322,26 @@ def test_filler_custom_words(tmp_path: Path) -> None:
     assert config.filler.words == ["hum", "bof"]
 
 
-def test_filler_builtins_disabled(tmp_path: Path) -> None:
-    """[filler] use_builtins = false disables built-in fillers."""
+def test_settings_from_older_versions_are_ignored_and_reported(
+    tmp_path: Path, caplog: pytest.LogCaptureFixture
+) -> None:
+    """An old config still loads; the log says what no longer applies."""
     cfg = tmp_path / "config.toml"
-    cfg.write_text("[whisper]\nmanaged = false\n[filler]\nuse_builtins = false\n")
-    config = load_config(cfg)
-    assert config.filler.use_builtins is False
+    cfg.write_text(
+        '[whisper]\nmanaged = false\nlanguage = "fr"\n'
+        "[vad]\nenabled = true\nthreshold = 0.6\n"
+        "[postprocess]\ntrim = false\n"
+        '[vocabulary]\nwords = ["RSSI"]\n[vocabulary.fr]\nwords = ["BLE"]\n'
+        '[snippets.items]\nsig = "Best regards"\n'
+    )
+    with caplog.at_level(logging.WARNING, logger="samwhispers"):
+        config = load_config(cfg)
+    assert config.whisper.languages == ["fr"]
+    assert config.vocabulary.words == ["RSSI"]
+    assert caplog.messages == [
+        "Ignoring settings this version doesn't have: "
+        "postprocess.trim, vad.enabled, vad.threshold, vocabulary.fr.words"
+    ]
 
 
 # --- Accent config tests ---

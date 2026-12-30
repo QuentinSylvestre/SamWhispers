@@ -382,26 +382,6 @@ def test_build_vocab_prompt_global_only() -> None:
     assert app._build_prompt() == "RSSI, pynput"
 
 
-def test_build_vocab_prompt_with_language() -> None:
-    """Global + per-language words are merged when language matches."""
-    app = _make_app()
-    app.config.vocabulary.words = ["RSSI"]
-    app.config.vocabulary.languages = {"fr": ["BLE"]}
-    app.config.whisper.accent = ""
-    app.whisper.language = "fr"
-    assert app._build_prompt() == "RSSI, BLE"
-
-
-def test_build_vocab_prompt_auto_language() -> None:
-    """Language=auto uses only global words, not per-language."""
-    app = _make_app()
-    app.config.vocabulary.words = ["RSSI"]
-    app.config.vocabulary.languages = {"fr": ["BLE"]}
-    app.config.whisper.accent = ""
-    app.whisper.language = "auto"
-    assert app._build_prompt() == "RSSI"
-
-
 def test_build_vocab_prompt_empty() -> None:
     """No vocabulary returns empty string."""
     app = _make_app()
@@ -413,8 +393,7 @@ def test_build_vocab_prompt_empty() -> None:
 def test_build_vocab_prompt_deduplicates() -> None:
     """Duplicate words (case-insensitive) are deduplicated."""
     app = _make_app()
-    app.config.vocabulary.words = ["RSSI"]
-    app.config.vocabulary.languages = {"en": ["RSSI"]}
+    app.config.vocabulary.words = ["RSSI", "rssi"]
     app.config.whisper.accent = ""
     app.whisper.language = "en"
     assert app._build_prompt() == "RSSI"
@@ -426,7 +405,7 @@ def test_vocab_prompt_updates_on_language_cycle() -> None:
     config.whisper.languages = ["auto", "fr"]
     config.whisper.managed = False
     config.vocabulary.words = ["RSSI"]
-    config.vocabulary.languages = {"fr": ["BLE"]}
+    config.whisper.accent = "fr"
     with (
         patch("samwhispers.app.AudioRecorder"),
         patch("samwhispers.app.WhisperClient"),
@@ -439,13 +418,12 @@ def test_vocab_prompt_updates_on_language_cycle() -> None:
         # After init, whisper is a mock; set language to match initial
         app.whisper.language = "auto"
 
-    # Initial prompt should be global only
-    assert app._build_prompt() == "RSSI"
+    assert app._build_prompt().startswith("RSSI The speaker has a French accent")
 
     with patch("samwhispers.notify.notify"):
         app._cycle_language()
-        # _cycle_language() should have assigned the prompt to whisper
-        assert app.whisper.prompt == "RSSI, BLE"
+        # Dictating in French now, so a French accent is no longer worth mentioning
+        assert app.whisper.prompt == "RSSI"
 
 
 def test_build_vocab_prompt_warns_on_large_list(caplog: pytest.LogCaptureFixture) -> None:
@@ -460,7 +438,7 @@ def test_build_vocab_prompt_warns_on_large_list(caplog: pytest.LogCaptureFixture
 
 
 def test_filler_word_list_with_builtins() -> None:
-    """Default config (filler enabled, use_builtins=True) produces a FillerRemover."""
+    """Default config (filler enabled) produces a FillerRemover."""
     app = _make_app()
     assert app.postprocessor._filler_remover is not None
 
@@ -485,7 +463,6 @@ def test_filler_word_list_custom_with_builtins_dedup() -> None:
     config = AppConfig()
     config.whisper.managed = False
     config.filler.enabled = True
-    config.filler.use_builtins = True
     config.filler.words = ["um", "hum"]  # "um" overlaps with builtin
     with (
         patch("samwhispers.app.AudioRecorder"),
@@ -688,3 +665,9 @@ def test_snippet_bias_recognition_adds_triggers() -> None:
     app.whisper.language = "auto"
     prompt = app._build_prompt()
     assert "sig" in prompt
+
+
+def test_disabled_snippets_do_not_bias_recognition() -> None:
+    app = _make_app_with_snippets()
+    app.config.snippets.enabled = False
+    assert "sig" not in app._build_prompt()

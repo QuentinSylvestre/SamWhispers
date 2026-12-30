@@ -9,12 +9,13 @@ daemon would reject.
 from __future__ import annotations
 
 import logging
+import shutil
 from copy import deepcopy
 from dataclasses import asdict
 from pathlib import Path
 from typing import Any
 
-from samwhispers.config import AppConfig, build_config, find_config
+from samwhispers.config import AppConfig, build_config, find_config, unknown_settings
 from samwhispers.model_manifest import VAD_ARTIFACT
 
 log = logging.getLogger("samwhispers.web")
@@ -170,48 +171,30 @@ def load_config_dict(path: Path | str | None = None, *, redact: bool = True) -> 
 
     The shape matches what ``save_config_dict`` writes and what the loader
     expects, so the UI can round-trip the whole object (GET then PUT) without
-    dropping fields such as per-language vocabulary. Returns defaults if no
-    file exists yet. Provider API keys are redacted by default for UI/API use.
+    dropping fields the page doesn't show. Returns defaults if no file exists
+    yet. Provider API keys are redacted by default for UI/API use.
     """
     data = to_toml_dict(current_app_config(path))
     return redact_config_secrets(data) if redact else data
 
 
 def to_toml_dict(config: AppConfig) -> dict[str, Any]:
-    """Convert AppConfig to a dict laid out the way the TOML loader expects.
+    """Convert AppConfig to a dict laid out the way the TOML loader expects."""
+    return asdict(config)
 
-    The only non-trivial part is vocabulary: per-language word lists live in
-    ``[vocabulary.<lang>]`` sub-tables rather than under a ``languages`` key.
-    """
-    data: dict[str, Any] = {
-        "hotkey": asdict(config.hotkey),
-        "whisper": asdict(config.whisper),
-        "audio": asdict(config.audio),
-        "cleanup": {
-            "enabled": config.cleanup.enabled,
-            "provider": config.cleanup.provider,
-            "openai": asdict(config.cleanup.openai),
-            "anthropic": asdict(config.cleanup.anthropic),
-        },
-        "postprocess": asdict(config.postprocess),
-        "inject": asdict(config.inject),
-        "filler": asdict(config.filler),
-        "history": asdict(config.history),
-        "translation": asdict(config.translation),
-        "overlay": asdict(config.overlay),
-    }
 
-    vocab: dict[str, Any] = {"words": list(config.vocabulary.words)}
-    for lang, words in config.vocabulary.languages.items():
-        vocab[lang] = {"words": list(words)}
-    data["vocabulary"] = vocab
-
-    data["snippets"] = {
-        "enabled": config.snippets.enabled,
-        "bias_recognition": config.snippets.bias_recognition,
-        "items": dict(config.snippets.items),
-    }
-    return data
+def _backup_before_dropping_settings(path: Path) -> None:
+    """Keep a copy of a config whose old settings this save is about to drop."""
+    dropped = unknown_settings(_read_raw(path))
+    if not dropped:
+        return
+    backup = path.with_name(path.name + ".bak")
+    n = 2
+    while backup.exists():
+        backup = path.with_name(f"{path.name}.bak{n}")
+        n += 1
+    shutil.copy2(path, backup)
+    log.warning("Dropping old settings (%s); previous config kept as %s", ", ".join(dropped), backup)
 
 
 def validate_config_dict(raw: dict[str, Any]) -> AppConfig:
@@ -228,6 +211,7 @@ def save_config_dict(raw: dict[str, Any], path: Path | str | None = None) -> App
     config = validate_config_dict(merged)
     p = Path(path) if path is not None else resolve_config_path()
     p.parent.mkdir(parents=True, exist_ok=True)
+    _backup_before_dropping_settings(p)
 
     toml_text = tomli_w.dumps(to_toml_dict(config))
     tmp = p.with_suffix(p.suffix + ".tmp")

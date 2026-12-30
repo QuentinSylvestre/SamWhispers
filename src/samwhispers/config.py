@@ -302,16 +302,12 @@ _VALID_TRAILING = tuple(_TRAILING_MAP.keys())
 
 @dataclass
 class PostprocessConfig:
-    collapse_newlines: bool = True
-    collapse_spaces: bool = True
-    trim: bool = True
     trailing: str = "newline"
 
 
 @dataclass
 class VocabularyConfig:
     words: list[str] = field(default_factory=list)
-    languages: dict[str, list[str]] = field(default_factory=dict)
 
 
 # Only sounds that are never words, names or units: "ben", "er" or "mm" would
@@ -325,8 +321,7 @@ BUILTIN_FILLERS: dict[str, list[str]] = {
 @dataclass
 class FillerConfig:
     enabled: bool = True
-    words: list[str] = field(default_factory=list)
-    use_builtins: bool = True
+    words: list[str] = field(default_factory=list)  # removed on top of the built-in ones
 
 
 @dataclass
@@ -507,14 +502,6 @@ def _validate(config: AppConfig) -> None:
                 stacklevel=3,
             )
 
-    # Validate vocabulary language codes
-    for lang in config.vocabulary.languages:
-        if lang not in WHISPER_LANGUAGES or lang == "auto":
-            raise ValueError(
-                f"Invalid vocabulary language {lang!r}, "
-                "must be a whisper.cpp language code (not 'auto')"
-            )
-
     # Validate accent fields
     if config.whisper.accent:
         if config.whisper.accent not in WHISPER_LANGUAGES or config.whisper.accent == "auto":
@@ -568,16 +555,42 @@ def load_config(path: Path | str | None = None) -> AppConfig:
         else:
             log.info("No config file found, using defaults")
 
+    unknown = unknown_settings(raw)
+    if unknown:
+        log.warning("Ignoring settings this version doesn't have: %s", ", ".join(unknown))
     return build_config(raw)
 
 
 def _filter_fields(cls: type, raw: dict[str, Any]) -> dict[str, Any]:
     """Filter a dict to only keys that match dataclass field names."""
     valid = {f.name for f in dataclass_fields(cls)}
-    unknown = set(raw) - valid
-    if unknown:
-        log.warning("Ignoring unknown config keys for %s: %s", cls.__name__, sorted(unknown))
     return {k: v for k, v in raw.items() if k in valid}
+
+
+def unknown_settings(raw: dict[str, Any]) -> list[str]:
+    """Settings in a config file that this version doesn't know (e.g. ``vad.enabled``).
+
+    They are ignored when loading and disappear on the next save.
+    """
+
+    def walk(values: dict[str, Any], known: dict[str, Any], prefix: str) -> list[str]:
+        found: list[str] = []
+        for key, value in values.items():
+            name = prefix + key
+            if name == "whisper.language":
+                continue  # old spelling of whisper.languages, still read
+            if key not in known:
+                if isinstance(value, dict):
+                    found += walk(value, {}, name + ".") or [name]
+                else:
+                    found.append(name)
+            elif isinstance(value, dict) and name != "snippets.items":
+                known_values = known[key]
+                if isinstance(known_values, dict):
+                    found += walk(value, known_values, name + ".")
+        return found
+
+    return sorted(walk(raw, _to_dict(AppConfig()), ""))
 
 
 def build_config(raw: dict[str, Any], validate: bool = True) -> AppConfig:
@@ -600,24 +613,6 @@ def build_config(raw: dict[str, Any], validate: bool = True) -> AppConfig:
 
     d = _merge(_to_dict(defaults), raw)
 
-    # --- Vocabulary: manual parsing (sub-tables like [vocabulary.en] mix with scalar keys) ---
-    vocab_raw = d.get("vocabulary", {})
-    vocab_words = vocab_raw.get("words", [])
-    vocab_langs: dict[str, list[str]] = {}
-    for k, v in vocab_raw.items():
-        if k in ("words", "languages"):
-            continue  # skip the top-level keys, only process language sub-tables
-        if isinstance(v, dict) and "words" in v:
-            vocab_langs[k] = v["words"]
-
-    # --- Filler: manual field extraction (safe against unexpected TOML keys) ---
-    filler_raw = d.get("filler", {})
-    filler_cfg = FillerConfig(
-        enabled=filler_raw.get("enabled", True),
-        words=filler_raw.get("words", []),
-        use_builtins=filler_raw.get("use_builtins", True),
-    )
-
     # --- Snippets: nested [snippets.items] sub-table ---
     snippets_raw = d.get("snippets", {})
     items_raw = snippets_raw.get("items", {})
@@ -639,8 +634,8 @@ def build_config(raw: dict[str, Any], validate: bool = True) -> AppConfig:
         ),
         postprocess=PostprocessConfig(**_filter_fields(PostprocessConfig, d.get("postprocess", {}))),
         inject=InjectConfig(**_filter_fields(InjectConfig, d.get("inject", {}))),
-        vocabulary=VocabularyConfig(words=vocab_words, languages=vocab_langs),
-        filler=filler_cfg,
+        vocabulary=VocabularyConfig(**_filter_fields(VocabularyConfig, d.get("vocabulary", {}))),
+        filler=FillerConfig(**_filter_fields(FillerConfig, d.get("filler", {}))),
         history=HistoryConfig(**_filter_fields(HistoryConfig, d.get("history", {}))),
         translation=TranslationConfig(**_filter_fields(TranslationConfig, d.get("translation", {}))),
         overlay=OverlayConfig(**_filter_fields(OverlayConfig, d.get("overlay", {}))),

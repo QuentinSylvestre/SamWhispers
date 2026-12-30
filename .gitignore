@@ -6,6 +6,7 @@ __pycache__/
 .ruff_cache/
 *.pyc
 config.toml
+config.toml.*
 tools/
 .kiro/
 .playwright-mcp/

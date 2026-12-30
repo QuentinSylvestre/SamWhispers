@@ -57,7 +57,7 @@ class FillerRemover:
         text = re.sub(r"^\s*,\s*", "", text)  # leading comma (filler at start of text)
         text = re.sub(r",\s*,", ",", text)  # double commas → single comma
         text = re.sub(r",\s+([.!?])", r"\1", text)  # comma before sentence-end punct
-        # Note: double-space collapse is handled by normalize()'s collapse_spaces step
+        # Note: normalize() collapses the double spaces this leaves
 
         return text
 
@@ -81,7 +81,7 @@ class SnippetExpander:
 
 
 class TextPostprocessor:
-    """Apply configurable text transformations to raw transcription output."""
+    """Turn raw transcription output into one clean paragraph."""
 
     def __init__(self, config: PostprocessConfig, filler_words: list[str] | None = None) -> None:
         self._config = config
@@ -91,19 +91,12 @@ class TextPostprocessor:
 
     def normalize(self, text: str) -> str:
         """Collapse newlines, remove fillers, collapse whitespace, and trim. Run before cleanup."""
-        if self._config.collapse_newlines:
-            text = text.replace("\n", " ")
+        text = text.replace("\n", " ")
 
         if self._filler_remover:
             text = self._filler_remover.remove(text)
 
-        if self._config.collapse_spaces:
-            text = re.sub(r" {2,}", " ", text)
-
-        if self._config.trim:
-            text = text.strip()
-
-        return text
+        return re.sub(r" {2,}", " ", text).strip()
 
     def finalize(self, text: str) -> str:
         """Append trailing character. Run after cleanup."""

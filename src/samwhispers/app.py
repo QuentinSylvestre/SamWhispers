@@ -17,7 +17,7 @@ if TYPE_CHECKING:
 
 from samwhispers.audio import AudioRecorder, min_wav_size
 from samwhispers.cleanup import CleanupProvider
-from samwhispers.config import ACCENT_PROMPTS, AppConfig, LANGUAGE_NAMES
+from samwhispers.config import ACCENT_PROMPTS, BUILTIN_FILLERS, AppConfig, LANGUAGE_NAMES
 from samwhispers.exceptions import ShutdownRequested
 from samwhispers.history import HistoryStore
 from samwhispers.overlay import OverlayController
@@ -86,14 +86,10 @@ class SamWhispers:
         # Build filler word list from config
         filler_words: list[str] | None = None
         if config.filler.enabled:
-            words: list[str] = list(config.filler.words)
-            if config.filler.use_builtins:
-                from samwhispers.config import BUILTIN_FILLERS
-
-                for lang_words in BUILTIN_FILLERS.values():
-                    words.extend(lang_words)
-            if words:
-                filler_words = _dedup_words(words)
+            words = list(config.filler.words)
+            for lang_words in BUILTIN_FILLERS.values():
+                words.extend(lang_words)
+            filler_words = _dedup_words(words)
 
         self.postprocessor = TextPostprocessor(
             config.postprocess,
@@ -167,11 +163,10 @@ class SamWhispers:
         # --- Vocabulary portion ---
         words = list(self.config.vocabulary.words)
         lang = self.whisper.language
-        if lang != "auto" and lang in self.config.vocabulary.languages:
-            words.extend(self.config.vocabulary.languages[lang])
         # Bias recognition: add snippet triggers to vocabulary
-        if self.config.snippets.bias_recognition and self.config.snippets.items:
-            words.extend(self.config.snippets.items.keys())
+        snippets = self.config.snippets
+        if snippets.enabled and snippets.bias_recognition:
+            words.extend(snippets.items.keys())
         if words:
             unique = _dedup_words(words)
             if len(unique) > 100:
@@ -495,12 +490,8 @@ class SamWhispers:
             log.info("Language: %s", label)
 
         # Vocabulary logging
-        if self.config.vocabulary.words or self.config.vocabulary.languages:
-            log.info(
-                "Vocabulary: %d global + %d language-specific words",
-                len(self.config.vocabulary.words),
-                sum(len(v) for v in self.config.vocabulary.languages.values()),
-            )
+        if self.config.vocabulary.words:
+            log.info("Vocabulary: %d words", len(self.config.vocabulary.words))
 
         # Accent logging
         if self.config.whisper.accent:
@@ -539,17 +530,9 @@ class SamWhispers:
 
         # Filler logging
         if self.config.filler.enabled:
-            filler_count = len(self.config.filler.words)
-            if self.config.filler.use_builtins and filler_count:
-                log.info(
-                    "Filler removal: enabled (built-in defaults + %d custom words)", filler_count
-                )
-            elif self.config.filler.use_builtins:
-                log.info("Filler removal: enabled (built-in defaults)")
-            elif filler_count:
-                log.info("Filler removal: enabled (%d custom words)", filler_count)
-            else:
-                log.info("Filler removal: enabled (no words configured)")
+            log.info(
+                "Filler removal: enabled (%d words of your own)", len(self.config.filler.words)
+            )
         else:
             log.info("Filler removal: disabled")
 
