@@ -88,7 +88,7 @@ def _make_image(state: WorkerState, size: int = 64) -> Any:
     try:
         image = Image.open(path).convert("RGBA")
         if image.size != (size, size):
-            image = image.resize((size, size), Image.LANCZOS)
+            image = image.resize((size, size), Image.Resampling.LANCZOS)
     except Exception:
         log.debug("Falling back to drawn tray icon (could not load %s)", path, exc_info=True)
         image = _draw_dot(state, size)

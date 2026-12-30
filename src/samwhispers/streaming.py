@@ -430,7 +430,7 @@ class StreamingSession:
                 return
 
             ts = self.agreement.committed_timestamps
-            if boundary_idx >= len(ts):
+            if self._recorder is None or boundary_idx >= len(ts):
                 return
 
             end_time = ts[boundary_idx].end  # relative to current buffer start
