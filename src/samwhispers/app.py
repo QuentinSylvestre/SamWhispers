@@ -26,6 +26,7 @@ from samwhispers.postprocess import TextPostprocessor
 from samwhispers.server import WhisperServerManager
 from samwhispers.transcribe import WhisperClient
 from samwhispers.translate import Translator
+from samwhispers.workersignals import BUSY_LINE, IDLE_LINE
 
 log = logging.getLogger("samwhispers")
 
@@ -62,6 +63,8 @@ class SamWhispers:
         self._pending = 0  # recordings stopped but not yet fully processed
         self._recording_id = 0  # tells a recording from the one before it
         self._shutdown_event = threading.Event()
+        self._supervised = not manage_server
+        self._reported_busy = False
 
         self._languages = config.whisper.languages
         self._lang_index = 0
@@ -111,7 +114,7 @@ class SamWhispers:
         self.history: HistoryStore | None = None
         if config.history.enabled:
             try:
-                self.history = HistoryStore(max_entries=config.history.max_entries)
+                self.history = HistoryStore()
             except Exception:
                 log.exception("Failed to open history store; history disabled")
 
@@ -273,12 +276,14 @@ class SamWhispers:
         if busy:
             log.warning("Already recording, ignoring hotkey")
             return
+        self._report_busy()
         try:
             self.recorder.start()
         except Exception:
             log.exception("Failed to start recording (no audio device?)")
             with self._lock:
                 self._state = State.PROCESSING if self._pending else State.IDLE
+            self._report_busy()
             self.hotkey_listener.reset_toggle()
             return
         # The key is released on another thread, possibly before we get here.
@@ -346,6 +351,23 @@ class SamWhispers:
             if idle:
                 self._state = State.IDLE
                 self._set_overlay("idle")
+        self._report_busy()
+
+    def _report_busy(self) -> None:
+        """Tell the supervisor whether a dictation is under way.
+
+        It must not offer to restart the app for an update meanwhile. Sent on
+        stderr, the one channel between the two.
+        """
+        if not self._supervised:
+            return
+        with self._lock:
+            busy = self._state != State.IDLE or self._pending > 0
+            if busy != self._reported_busy and sys.stderr is not None:
+                self._reported_busy = busy
+                # In one piece, so that no log line of another thread gets in between
+                sys.stderr.write((BUSY_LINE if busy else IDLE_LINE) + "\n")
+                sys.stderr.flush()
 
     def _on_auto_stop(self, wav_bytes: bytes) -> None:
         """Handle the max-duration auto-stop by processing the recorded audio.

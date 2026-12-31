@@ -74,7 +74,7 @@ bias_recognition = true     # Add snippet triggers to Whisper vocabulary prompt
 
 [history]
 enabled = true          # Save each transcription to a local SQLite history
-max_entries = 1000      # Retention cap; oldest entries are pruned (0 = unlimited)
+# The number of entries to keep is set on the settings page and stored with the history
 # History is stored at <data-dir>/samwhispers/history.db and is viewable in the
 # config web UI's History tab (see docs/STARTUP.md).
 

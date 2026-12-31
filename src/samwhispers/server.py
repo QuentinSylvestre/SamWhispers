@@ -4,6 +4,8 @@ from __future__ import annotations
 
 import atexit
 import logging
+import os
+import re
 import subprocess
 import sys
 import threading
@@ -13,6 +15,7 @@ from urllib.parse import urlparse
 
 from samwhispers.childjob import tie_to_parent
 from samwhispers.config import WhisperConfig
+from samwhispers.engine import BUILT_IN, named_engine
 from samwhispers.model_manifest import VAD_ARTIFACT, verify_file
 from samwhispers.transcribe import WhisperClient
 
@@ -23,20 +26,26 @@ _READY_TIMEOUT = 90.0  # large models can take ~25s to load from a cold disk
 _SHUTDOWN_GRACE = 5.0
 _MAX_RESTARTS = 5
 _RESTART_BACKOFF = 2.0
+# What whisper-server prints when the model runs on an NVIDIA card. Finding a
+# card or loading the CUDA library is not enough.
+_GPU_IN_USE = re.compile(r"using CUDA\d+ backend")
 
 
 def _resolve_server_bin(raw_path: str) -> str:
     """Resolve the whisper-server binary path, handling platform variants.
 
-    On Windows, if the given path doesn't exist, try appending Release/ to the
-    parent directory and .exe to the filename -- matching the default CMake
-    output layout on Windows (build/bin/Release/whisper-server.exe).
+    On Windows, if the given path doesn't exist, look for it in Release/ next to
+    it, where Visual Studio puts what it builds
+    (build/bin/Release/whisper-server.exe), with .exe added if missing.
     """
+    named = named_engine(raw_path)
+    if named is not None:
+        return str(named)
     p = Path(raw_path)
     if p.is_file():
         return str(p.resolve())
     if sys.platform == "win32":
-        win_candidate = p.parent / "Release" / (p.name + ".exe")
+        win_candidate = p.parent / "Release" / (p.name.removesuffix(".exe") + ".exe")
         if win_candidate.is_file():
             return str(win_candidate.resolve())
     return str(p.resolve())
@@ -75,6 +84,7 @@ class WhisperServerManager:
         self._lock = threading.Lock()
         self._monitor_thread: threading.Thread | None = None
         self._stop_event = threading.Event()
+        self.uses_gpu = False  # what the engine says, once it is ready
 
         parsed = urlparse(config.server_url)
         self._host = parsed.hostname or "127.0.0.1"
@@ -110,12 +120,11 @@ class WhisperServerManager:
 
     def start(self) -> None:
         """Spawn whisper-server and block until it passes health check."""
-        self._stop_event.clear()
         self._spawn()
         try:
             self._wait_ready()
         except RuntimeError:
-            if self._silence_model is None:
+            if self._silence_model is None or self._stop_event.is_set():
                 raise
             # e.g. a whisper-server build from before it had the silence filter
             log.warning("whisper-server did not start; retrying without the silence filter")
@@ -136,10 +145,16 @@ class WhisperServerManager:
             si = subprocess.STARTUPINFO()
             si.dwFlags |= subprocess.STARTF_USESHOWWINDOW
             si.wShowWindow = 0
+        self.uses_gpu = False
+        env = None
+        if sys.platform == "linux" and self._config.server_bin == BUILT_IN:
+            # Its libraries sit next to it
+            env = {**os.environ, "LD_LIBRARY_PATH": str(Path(self._bin).parent)}
         with self._lock:
             self._stderr_lines = []
             self._proc = subprocess.Popen(
-                cmd, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, creationflags=flags, startupinfo=si
+                cmd, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, creationflags=flags, startupinfo=si,
+                env=env,
             )
             tie_to_parent(self._proc)
             self._stderr_thread = threading.Thread(
@@ -155,6 +170,8 @@ class WhisperServerManager:
             return
         for raw_line in proc.stderr:
             line = raw_line.decode("utf-8", errors="replace").rstrip()
+            if _GPU_IN_USE.search(line):
+                self.uses_gpu = True
             self._stderr_lines = self._stderr_lines[-49:] + [line]
 
     @property
@@ -167,6 +184,8 @@ class WhisperServerManager:
         deadline = time.monotonic() + _READY_TIMEOUT
         try:
             while time.monotonic() < deadline:
+                if self._stop_event.is_set():
+                    raise RuntimeError("whisper-server was stopped while it was starting")
                 with self._lock:
                     proc = self._proc
                 if proc and proc.poll() is not None:

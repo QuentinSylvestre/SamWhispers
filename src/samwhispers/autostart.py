@@ -1,8 +1,9 @@
 """Install/manage a login-autostart entry for the supervisor.
 
-Cross-platform: a systemd *user* service on Linux, a per-user Startup-folder
-shortcut on Windows (no admin / Task Scheduler needed -- the latter is blocked
-on many managed machines). ``enable``/``disable`` only manage the autostart
+Cross-platform: a systemd *user* service on Linux (a desktop autostart entry for
+the installed app), a per-user Startup-folder shortcut on Windows (no admin /
+Task Scheduler needed -- the latter is blocked on many managed machines). A
+source copy and an installed one each have their own entry. ``enable``/``disable`` only manage the autostart
 entry (they don't launch or kill the app); ``start``/``stop`` control a running
 background instance; run it in the foreground with ``samwhispers-supervisor``.
 """
@@ -16,7 +17,15 @@ import subprocess
 import sys
 from pathlib import Path
 
+from samwhispers import launch
+
 SERVICE_NAME = "samwhispers"
+INSTALLED_NAME = "samwhispers-app"
+
+
+def entry_name() -> str:
+    """Name of this copy's own login entry."""
+    return INSTALLED_NAME if launch.is_installed() else SERVICE_NAME
 
 
 def supervisor_command() -> str:
@@ -60,7 +69,38 @@ def systemd_unit_text(exec_start: str) -> str:
     )
 
 
+def desktop_entry_path() -> Path:
+    base = os.environ.get("XDG_CONFIG_HOME") or str(Path.home() / ".config")
+    return Path(base) / "autostart" / f"{INSTALLED_NAME}.desktop"
+
+
+def _enable_desktop_entry() -> None:
+    """Start the AppImage with the desktop session.
+
+    Not a systemd service: systemd would end the updater together with the app
+    it has to replace and restart.
+    """
+    command = launch.supervisor_command("--foreground")
+    # Quoting rules of the desktop entry format; "%" starts a field code
+    quoted = "".join("\\" + c if c in '\\"`$' else c for c in command[0]).replace("%", "%%")
+    # The value itself is unescaped once more when the file is read
+    quoted = quoted.replace("\\", "\\\\")
+    path = desktop_entry_path()
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(
+        "[Desktop Entry]\n"
+        "Type=Application\n"
+        "Name=SamWhispers\n"
+        f'Exec="{quoted}" {" ".join(command[1:])}\n'
+        "X-GNOME-Autostart-enabled=true\n",
+        encoding="utf-8",
+    )
+
+
 def _enable_linux() -> None:
+    if launch.is_installed():
+        _enable_desktop_entry()
+        return
     path = systemd_unit_path()
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(systemd_unit_text(supervisor_command()), encoding="utf-8")
@@ -74,6 +114,9 @@ def _enable_linux() -> None:
 
 
 def _disable_linux() -> None:
+    if launch.is_installed():
+        desktop_entry_path().unlink(missing_ok=True)
+        return
     subprocess.run(["systemctl", "--user", "disable", f"{SERVICE_NAME}.service"], check=False)
     systemd_unit_path().unlink(missing_ok=True)
     subprocess.run(["systemctl", "--user", "daemon-reload"], check=False)
@@ -100,9 +143,6 @@ def _status_linux() -> None:
 # deny ("Access is denied"). A shortcut in the per-user Startup folder runs at
 # logon with no admin rights and no policy exception.
 
-_DETACHED_PROCESS = 0x00000008
-_CREATE_NO_WINDOW = 0x08000000
-
 # Find our supervisor process precisely (don't touch other pythonw apps).
 _FIND_PROC = (
     "Get-CimInstance Win32_Process -Filter \"Name='pythonw.exe'\" | "
@@ -110,28 +150,24 @@ _FIND_PROC = (
 )
 
 
-def _windows_target_and_args() -> tuple[str, str]:
-    """Return (target, args) for launching the supervisor with no console window.
-
-    Uses import-based launch (not -m) because runpy's fresh __main__ namespace
-    breaks pystray's Shell_NotifyIcon message pump on Windows.
-    """
-    _code = (
-        "import sys; sys.argv = ['samwhispers-supervisor', '--foreground']; "
-        "from samwhispers.supervisor import main; main()"
-    )
-    candidates: list[Path] = []
+def _windows_command() -> list[str]:
+    """Command that launches the supervisor with no console window."""
+    if launch.is_installed():
+        return launch.supervisor_command("--foreground")
     script = shutil.which("samwhispers-supervisor")
     if script:
-        candidates.append(Path(script).with_name("pythonw.exe"))  # <venv>/Scripts/pythonw.exe
-    candidates.append(Path(sys.executable).with_name("pythonw.exe"))
-    for pythonw in candidates:
+        pythonw = Path(script).with_name("pythonw.exe")  # <venv>/Scripts/pythonw.exe
         if pythonw.exists():
-            return str(pythonw), f'-c "{_code}"'
-    # No pythonw found -> use the console script directly (shows a brief window).
-    if script:
-        return script, "--foreground"
-    return sys.executable, f'-c "{_code}"'
+            return launch.supervisor_command("--foreground", python=str(pythonw))
+        if not Path(sys.executable).with_name("pythonw.exe").exists():
+            return [script, "--foreground"]  # shows a brief window
+    return launch.supervisor_command("--foreground")
+
+
+def _windows_target_and_args() -> tuple[str, str]:
+    """The same command as a shortcut wants it: a program and one argument string."""
+    target, *args = _windows_command()
+    return target, subprocess.list2cmdline(args)
 
 
 def _startup_shortcut() -> Path:
@@ -143,7 +179,7 @@ def _startup_shortcut() -> Path:
         / "Start Menu"
         / "Programs"
         / "Startup"
-        / f"{SERVICE_NAME}.lnk"
+        / f"{entry_name()}.lnk"
     )
 
 
@@ -158,6 +194,8 @@ def _run_powershell(script: str, check: bool) -> None:
 
 def _project_root() -> str:
     """Best-effort project root: directory containing config.toml or the venv parent."""
+    if launch.is_installed():
+        return str(Path.home())
     from samwhispers.config import find_config
 
     cfg = find_config()
@@ -197,9 +235,7 @@ def _disable_windows() -> None:
 
 
 def _start_windows() -> None:
-    target, args = _windows_target_and_args()
-    argv = [target, *args.split()]
-    subprocess.Popen(argv, creationflags=_DETACHED_PROCESS | _CREATE_NO_WINDOW, close_fds=True)
+    launch.spawn_background(_windows_command())
     print("Started.")
 
 
@@ -250,6 +286,8 @@ def is_enabled() -> bool:
     try:
         if sys.platform == "win32":
             return _startup_shortcut().exists()
+        if sys.platform == "linux" and launch.is_installed():
+            return desktop_entry_path().exists()
         if sys.platform == "linux":
             result = subprocess.run(
                 ["systemctl", "--user", "is-enabled", f"{SERVICE_NAME}.service"],

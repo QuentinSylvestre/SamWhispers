@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+from pathlib import Path
 from unittest.mock import MagicMock, patch
 
 from samwhispers import autostart
@@ -126,6 +127,31 @@ def test_startup_shortcut_path(monkeypatch: object) -> None:
     assert "Startup" in lnk.parts
 
 
+def test_installed_copy_has_its_own_login_entry() -> None:
+    source = autostart._startup_shortcut()
+    with patch.object(autostart.launch, "is_installed", return_value=True):
+        assert autostart._startup_shortcut() != source
+
+
+def test_installed_linux_entry_starts_the_appimage(tmp_path: Path) -> None:
+    app = "/home/me/My $Apps/100%/SamWhispers.AppImage"
+    with (
+        patch.object(autostart.sys, "platform", "linux"),
+        patch.object(autostart.launch, "is_installed", return_value=True),
+        patch.dict(autostart.os.environ, {"APPIMAGE": app, "XDG_CONFIG_HOME": str(tmp_path)}),
+    ):
+        assert autostart.is_enabled() is False
+        autostart.enable()
+        assert autostart.is_enabled() is True
+        entry = tmp_path / "autostart" / "samwhispers-app.desktop"
+        assert (
+            'Exec="/home/me/My \\\\$Apps/100%%/SamWhispers.AppImage" --foreground\n'
+            in entry.read_text()
+        )
+        autostart.disable()
+        assert not entry.exists()
+
+
 def test_windows_target_anchors_on_script_dir() -> None:
     with (
         patch.object(
@@ -138,5 +164,5 @@ def test_windows_target_anchors_on_script_dir() -> None:
     # Import-based launch on purpose: `python -m` breaks the tray icon on Windows.
     assert args.startswith('-c "')
     assert "from samwhispers.supervisor import main; main()" in args
-    assert "'--foreground'" in args
+    assert args.endswith('" --foreground')
     assert "-m samwhispers" not in args

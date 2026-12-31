@@ -13,8 +13,15 @@ ssl.create_default_context = functools.cache(ssl.create_default_context)
 
 
 @pytest.fixture(autouse=True)
-def _isolated_data_dir(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    """Keep tests away from the user's real history, lock and runtime files."""
+def _isolated_data_dir(
+    tmp_path: Path, tmp_path_factory: pytest.TempPathFactory, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Keep tests away from the user's real history, lock, runtime files and models.
+
+    The app also looks for config.toml and tools/ in the current folder, so tests
+    must not run in the checkout: one that deletes a model would delete a real one.
+    """
+    monkeypatch.chdir(tmp_path_factory.mktemp("cwd"))
     data = tmp_path / "_appdata"
     monkeypatch.setenv("LOCALAPPDATA", str(data))
     monkeypatch.setenv("XDG_DATA_HOME", str(data))

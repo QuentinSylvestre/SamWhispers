@@ -15,13 +15,20 @@ from dataclasses import asdict
 from pathlib import Path
 from typing import Any
 
-from samwhispers.config import AppConfig, build_config, find_config, unknown_settings
+from samwhispers.config import (
+    AppConfig,
+    build_config,
+    find_config,
+    installed_config_path,
+    unknown_settings,
+)
+from samwhispers.engine import BUILT_IN, NVIDIA, installed_nvidia_engine
 from samwhispers.history import resolve_data_dir
+from samwhispers.launch import is_installed
 from samwhispers.model_manifest import VAD_ARTIFACT
 
 log = logging.getLogger("samwhispers.web")
 
-_DEFAULT_CONFIG_PATH = Path.home() / ".config" / "samwhispers" / "config.toml"
 REDACTED = "__SAMWHISPERS_SECRET_SET__"
 SECRET_PATHS = (
     ("cleanup", "openai", "api_key"),
@@ -43,6 +50,12 @@ def list_whisper_servers(path: str | Path | None = None) -> list[dict[str, str]]
     """
     from samwhispers.bootstrap import server_bin_path
     from samwhispers.server import _resolve_server_bin
+
+    if is_installed():
+        engines = [{"label": "Processor (CPU)", "path": BUILT_IN}]
+        if installed_nvidia_engine():
+            engines.insert(0, {"label": "NVIDIA GPU", "path": NVIDIA})
+        return engines
 
     current = current_app_config(path).whisper.server_bin
     from_setup = str(server_bin_path(resolve_data_dir() / "whisper.cpp"))
@@ -73,12 +86,10 @@ def list_whisper_models(config_path: Path | str | None = None) -> list[dict[str,
     # Determine a project-relative models dir based on config file location
     config_file = Path(config_path) if config_path else resolve_config_path()
     project_models = config_file.parent / "tools" / "whisper.cpp" / "models"
-    for directory in (
-        model_path.parent,
-        project_models,
-        Path("tools/whisper.cpp/models"),
-        resolve_data_dir() / "models",
-    ):
+    folders = [model_path.parent, project_models, Path("tools/whisper.cpp/models")]
+    if is_installed():
+        folders = [model_path.parent]
+    for directory in (*folders, resolve_data_dir() / "models"):
         try:
             if directory.is_dir():
                 for f in sorted(directory.glob("*.bin")):
@@ -100,7 +111,11 @@ def list_whisper_models(config_path: Path | str | None = None) -> list[dict[str,
 def resolve_config_path() -> Path:
     """Where the UI reads/writes config: an existing file, else the default."""
     found = find_config()
-    return found if found else _DEFAULT_CONFIG_PATH
+    if found:
+        return found
+    if is_installed():
+        return installed_config_path()
+    return Path.home() / ".config" / "samwhispers" / "config.toml"
 
 
 def _read_raw(path: Path | str | None) -> dict[str, Any]:

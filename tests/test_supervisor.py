@@ -14,6 +14,7 @@ from unittest.mock import MagicMock, patch
 import pytest
 
 from samwhispers import supervisor as sup
+from samwhispers.config import WhisperConfig
 from samwhispers.supervisor import WorkerState, WorkerSupervisor
 
 
@@ -80,45 +81,6 @@ def test_main_skips_launch_when_already_running() -> None:
     relaunch.assert_not_called()  # detected an existing instance; no second launch
 
 
-def test_relaunch_detached_builds_foreground_cmd() -> None:
-    args = MagicMock(config=None, verbose=False, no_tray=False, no_web=False, web_port=None)
-    with (
-        patch.object(sup, "_python_launcher", return_value="py"),
-        patch.object(sup.subprocess, "Popen") as popen,
-    ):
-        sup._relaunch_detached(args)
-    cmd = popen.call_args.args[0]
-    assert cmd[0] == "py"
-    assert cmd[1] == "-c"
-    # Args are embedded in the -c script string
-    script = cmd[2]
-    assert "--foreground" in script
-    assert "from samwhispers.supervisor import main; main()" in script
-    kwargs = popen.call_args.kwargs
-    assert kwargs["stdout"] == sup.subprocess.DEVNULL
-    if sys.platform == "win32":
-        flags = kwargs.get("creationflags", 0)
-        assert flags & 0x08000000  # CREATE_NO_WINDOW
-        assert flags & 0x00000200  # CREATE_NEW_PROCESS_GROUP
-    else:
-        assert kwargs.get("start_new_session") is True
-
-
-def test_relaunch_detached_passes_through_args() -> None:
-    args = MagicMock(config="/c.toml", verbose=True, no_tray=True, no_web=True, web_port=9000)
-    with (
-        patch.object(sup, "_python_launcher", return_value="py"),
-        patch.object(sup.subprocess, "Popen") as popen,
-    ):
-        sup._relaunch_detached(args)
-    cmd = popen.call_args.args[0]
-    # All args are embedded in the -c script string
-    script = cmd[2]
-    for token in ("--foreground", "--no-tray", "--no-web", "--verbose", "--config", "/c.toml"):
-        assert token in script
-    assert "--web-port" in script and "9000" in script
-
-
 def test_apply_config_change_without_whisper_restart() -> None:
     s = WorkerSupervisor()
     with (
@@ -156,11 +118,11 @@ def test_start_whisper_skips_when_not_managed() -> None:
 
 def test_start_whisper_starts_manager_when_managed() -> None:
     s = WorkerSupervisor()
-    whisper_cfg = MagicMock()
-    whisper_cfg.managed = True
+    whisper_cfg = WhisperConfig()
     manager = MagicMock()
     with (
         patch.object(s, "_load_whisper_config", return_value=whisper_cfg),
+        patch.object(sup, "free_port", side_effect=lambda port: port),
         patch("samwhispers.server.WhisperServerManager", return_value=manager) as mgr_cls,
     ):
         s._start_whisper()
@@ -555,3 +517,25 @@ def test_log_file_written_without_a_terminal(monkeypatch: pytest.MonkeyPatch) ->
         root.setLevel(saved_level)
     assert "WARNING  samwhispers.supervisor: supervisor line" in text
     assert "\n12:00:00 INFO     samwhispers: worker line\n" in text  # not prefixed twice
+
+
+def test_stopping_a_worker_in_mid_dictation_is_quick_and_ends_busy(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    s = WorkerSupervisor()
+    code = f"import sys,time; print({sup.BUSY_LINE!r}, file=sys.stderr, flush=True); time.sleep(60)"
+    monkeypatch.setattr(s, "_build_cmd", lambda: [sys.executable, "-c", code])
+    with s._lock:
+        s._spawn()
+    try:
+        deadline = time.monotonic() + 10
+        while not s.busy and time.monotonic() < deadline:
+            time.sleep(0.02)
+        assert s.busy
+        monkeypatch.setattr(s, "_build_cmd", lambda: [sys.executable, "-c", "import time; time.sleep(60)"])
+        begin = time.monotonic()
+        s.restart()
+        assert time.monotonic() - begin < 1.5  # not held up by the log reader
+        assert not s.busy
+    finally:
+        s.shutdown()

@@ -8,14 +8,20 @@ third-party imports are lazy so the module imports cleanly on headless hosts;
 from __future__ import annotations
 
 import logging
+import queue
 import signal
 import sys
+import threading
+from collections.abc import Callable
 from pathlib import Path
 from types import FrameType
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from samwhispers.supervisor import WorkerState, WorkerSupervisor
-from samwhispers.notify import set_tray_icon
+from samwhispers.notify import notify, set_tray_icon
+
+if TYPE_CHECKING:
+    from samwhispers.updates import Updater
 
 log = logging.getLogger("samwhispers.tray")
 
@@ -97,7 +103,13 @@ def _make_image(state: WorkerState, size: int = 64) -> Any:
     return image
 
 
-def run_tray(supervisor: WorkerSupervisor, settings_url: str | None = None, stop_event: Any = None) -> None:
+def run_tray(
+    supervisor: WorkerSupervisor,
+    settings_url: str | None = None,
+    stop_event: Any = None,
+    updater: Updater | None = None,
+    restart_args: list[str] | None = None,
+) -> None:
     """Run the tray icon loop on the calling (main) thread; blocks until Quit.
 
     Installs SIGINT/SIGTERM handlers that stop the icon so the supervisor exits
@@ -137,12 +149,30 @@ def run_tray(supervisor: WorkerSupervisor, settings_url: str | None = None, stop
     def on_quit(icon: Any, _item: Any) -> None:
         icon.stop()
 
+    def update_ready(_item: Any) -> bool:
+        return updater is not None and bool(updater.ready_version) and not supervisor.busy
+
+    def on_update(_icon: Any, _item: Any) -> None:
+        assert updater is not None
+        try:
+            updater.restart_to_update(restart_args or [])
+        except Exception as exc:
+            notify("SamWhispers", str(exc))
+
     items = [
         pystray.MenuItem(status_text, None, enabled=False),
         pystray.Menu.SEPARATOR,
     ]
     if settings_url:
         items.append(pystray.MenuItem("Open settings", on_open_settings, default=True))
+    if updater is not None:
+        items.append(
+            pystray.MenuItem(
+                lambda _item: f"Restart to update to {updater.ready_version}",
+                on_update,
+                visible=update_ready,
+            )
+        )
     items += [
         pystray.MenuItem("Pause", on_toggle_pause, checked=is_paused),
         pystray.MenuItem("Restart worker", on_restart),
@@ -161,10 +191,19 @@ def run_tray(supervisor: WorkerSupervisor, settings_url: str | None = None, stop
 
     def on_state_change(state: WorkerState) -> None:
         def _update() -> None:
+            icon.icon = _make_image(state)
+            icon.title = f"SamWhispers ({state.value})"
+            icon.update_menu()
+
+        _on_tray_thread(_update)
+
+    def refresh_menu() -> None:
+        _on_tray_thread(icon.update_menu)
+
+    def _on_tray_thread(change: Callable[[], None]) -> None:
+        def _update() -> None:
             try:
-                icon.icon = _make_image(state)
-                icon.title = f"SamWhispers ({state.value})"
-                icon.update_menu()
+                change()
             except Exception:
                 log.debug("Failed to update tray icon", exc_info=True)
 
@@ -176,20 +215,37 @@ def run_tray(supervisor: WorkerSupervisor, settings_url: str | None = None, stop
                 return
             except ImportError:
                 pass
-        _update()
+        if changes is not None:
+            changes.put(_update)
+        else:
+            _update()
+
+    # The plain X11 icon (no GTK) has no menu, only a click. It makes whoever changes
+    # it wait for its own thread, forever if that one is stuck or gone. So it is
+    # changed and stopped from a thread nobody waits for, and the app ends without it.
+    changes: queue.Queue[Callable[[], None]] | None = None
+    if sys.platform == "linux" and not pystray.Icon.HAS_MENU:
+        changes = queue.Queue()
 
     def handle_signal(signum: int, _frame: FrameType | None) -> None:
         log.info("Received signal %d, stopping tray", signum)
-        icon.stop()
+        if changes is not None and stop_event is not None:
+            stop_event.set()
+        else:
+            icon.stop()
 
     signal.signal(signal.SIGTERM, handle_signal)
     signal.signal(signal.SIGINT, handle_signal)
 
     supervisor.set_state_listener(on_state_change)
+    supervisor.set_busy_listener(refresh_menu)
+    if updater is not None:
+        updater.on_change(refresh_menu)
     try:
+        if changes is not None and stop_event is not None:
+            _run_apart(icon, changes, stop_event)
+            return
         if stop_event is not None:
-            import threading
-
             def _watch_stop() -> None:
                 stop_event.wait()
                 icon.stop()
@@ -200,3 +256,23 @@ def run_tray(supervisor: WorkerSupervisor, settings_url: str | None = None, stop
     finally:
         set_tray_icon(None)
         supervisor.set_state_listener(None)
+        supervisor.set_busy_listener(None)
+
+
+def _run_apart(icon: Any, changes: queue.Queue[Callable[[], None]], stop_event: Any) -> None:
+    """Show the icon from other threads, until ``stop_event`` is set."""
+
+    def apply_changes() -> None:
+        while True:
+            changes.get()()
+
+    def show() -> None:
+        try:
+            icon.run()
+        except Exception:
+            log.warning("The tray icon stopped working", exc_info=True)
+
+    threading.Thread(target=show, daemon=True, name="tray").start()
+    threading.Thread(target=apply_changes, daemon=True, name="tray-changes").start()
+    set_tray_icon(icon)
+    stop_event.wait()

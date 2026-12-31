@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import logging
 import os
 import tomllib
@@ -327,7 +328,9 @@ class FillerConfig:
 @dataclass
 class HistoryConfig:
     enabled: bool = True
-    max_entries: int = 1000  # retention cap; 0 = unlimited
+    # Read by versions up to 0.1.0 only. The limit is now stored with the history,
+    # which all copies share: see HistoryStore.max_entries.
+    max_entries: int = 1000
 
 
 @dataclass
@@ -369,8 +372,45 @@ class AppConfig:
     snippets: SnippetConfig = field(default_factory=SnippetConfig)
 
 
+def installed_config_path() -> Path:
+    """Settings of the installed app, apart from those of any source copy."""
+    from samwhispers.history import resolve_data_dir
+
+    return resolve_data_dir() / "installed" / "config.toml"
+
+
+def write_installed_config() -> None:
+    """Give a fresh install its settings file, if it has none yet."""
+    from samwhispers.engine import BUILT_IN
+    from samwhispers.history import resolve_data_dir
+
+    path = installed_config_path()
+    if path.is_file():
+        return
+    model = resolve_data_dir() / "models" / "ggml-base.bin"
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_suffix(".tmp")
+    tmp.write_text(
+        "[whisper]\n"
+        "managed = true\n"
+        f'server_bin = "{BUILT_IN}"\n'
+        f"model_path = {json.dumps(str(model))}\n"
+        'languages = ["auto"]\n',
+        encoding="utf-8",
+    )
+    tmp.replace(path)
+
+
 def find_config() -> Path | None:
-    """Search CWD then ~/.config/samwhispers/ for config.toml."""
+    """Search CWD then ~/.config/samwhispers/ for config.toml.
+
+    The installed app only ever uses its own file.
+    """
+    from samwhispers.launch import is_installed
+
+    if is_installed():
+        installed = installed_config_path()
+        return installed if installed.is_file() else None
     candidates = [
         Path("config.toml"),
         Path.home() / ".config" / "samwhispers" / "config.toml",

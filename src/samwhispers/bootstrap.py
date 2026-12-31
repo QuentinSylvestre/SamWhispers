@@ -28,9 +28,11 @@ def _paths() -> tuple[Path, Path, Path]:
 
 
 def server_bin_path(whisper_dir: Path) -> Path:
-    """Expected built binary path (``_resolve_server_bin`` finds the Windows variant)."""
+    """The built binary, wherever the compiler put it (expected path if missing)."""
+    from samwhispers.server import _resolve_server_bin
+
     name = "whisper-server.exe" if sys.platform == "win32" else "whisper-server"
-    return whisper_dir / "build" / "bin" / name
+    return Path(_resolve_server_bin(str(whisper_dir / "build" / "bin" / name)))
 
 
 def default_config_text(server_bin: Path, model_path: Path) -> str:

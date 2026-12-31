@@ -10,6 +10,7 @@ from __future__ import annotations
 import logging
 import secrets
 import socket
+import sys
 import threading
 from dataclasses import dataclass
 from ipaddress import ip_address
@@ -18,22 +19,28 @@ from typing import TYPE_CHECKING, Any, Awaitable, Callable
 from urllib.parse import urlsplit
 
 from fastapi import FastAPI, HTTPException, Request
+from fastapi.concurrency import run_in_threadpool
 from fastapi.responses import FileResponse, HTMLResponse, JSONResponse, Response
 from fastapi.staticfiles import StaticFiles
 
-from samwhispers.history import HistoryStore, default_db_path
+from samwhispers import __version__, launch
+from samwhispers.gpu import GpuSupport
+from samwhispers.history import HistoryStore, default_db_path, resolve_data_dir
+from samwhispers.setup import FirstSetup
 from samwhispers.webconfig import (
     current_app_config,
     list_whisper_models,
     list_whisper_servers,
     load_config_dict,
     requires_restart,
+    resolve_config_path,
     sanitize_secret_values,
     save_config_dict,
 )
 
 if TYPE_CHECKING:
     from samwhispers.supervisor import WorkerSupervisor
+    from samwhispers.updates import Updater
 
 log = logging.getLogger("samwhispers.web")
 
@@ -195,6 +202,8 @@ def create_app(
     stop_callback: Any | None = None,
     web_host: str = DEFAULT_HOST,
     web_port: int = DEFAULT_PORT,
+    updater: Updater | None = None,
+    restart_args: list[str] | None = None,
 ) -> FastAPI:
     """Build the FastAPI app. ``supervisor`` may be None for API-only testing."""
     app = FastAPI(title="SamWhispers", docs_url=None, redoc_url=None)
@@ -520,9 +529,87 @@ def create_app(
             raise HTTPException(status_code=409, detail=str(exc)) from exc
         return {"started": True}
 
+    # Tells the page when the app it was opened by has been replaced
+    instance = secrets.token_hex(8)
+
     @app.get("/api/status")
     def status() -> dict[str, Any]:
-        return {"state": supervisor.state.value if supervisor else "unknown"}
+        return {
+            "state": supervisor.state.value if supervisor else "unknown",
+            "instance": instance,
+        }
+
+    @app.get("/api/about")
+    def about() -> dict[str, Any]:
+        return {
+            "version": __version__,
+            "installed": launch.is_installed(),
+            "program": launch.app_path() if launch.is_installed() else str(Path.cwd()),
+            "settings": str(config_path or resolve_config_path()),
+            "data": str(resolve_data_dir()),
+            # The tray icon of the Linux package has no menu to quit from
+            "quit_button": launch.is_installed() and sys.platform == "linux",
+        }
+
+    @app.get("/api/updates")
+    def update_status() -> dict[str, Any]:
+        return updater.status() if updater else {"supported": False}
+
+    @app.post("/api/updates/check")
+    def check_for_updates() -> dict[str, Any]:
+        if updater is None or not launch.is_installed():
+            raise HTTPException(status_code=400, detail="A source copy doesn't update itself")
+        updater.check()
+        return {"checking": True}
+
+    @app.post("/api/updates/restart")
+    def restart_to_update() -> dict[str, Any]:
+        if updater is None:
+            raise HTTPException(status_code=400, detail="A source copy doesn't update itself")
+        try:
+            updater.restart_to_update(restart_args or [])
+        except (ValueError, RuntimeError) as exc:
+            raise HTTPException(status_code=409, detail=str(exc)) from exc
+        return {"restarting": True}
+
+    setup = FirstSetup(supervisor, config_path) if supervisor else None
+    gpu = GpuSupport(supervisor, config_path) if supervisor else None
+
+    @app.get("/api/setup")
+    def setup_status() -> dict[str, Any]:
+        if supervisor is None or setup is None or not launch.is_installed():
+            return {"needed": False}
+        return {**setup.status(), "needed": supervisor.needs_setup()}
+
+    @app.post("/api/setup")
+    def start_setup(choice: dict[str, Any]) -> dict[str, Any]:
+        if supervisor is None or setup is None or not supervisor.needs_setup():
+            raise HTTPException(status_code=409, detail="SamWhispers is already set up")
+        try:
+            setup.start(str(choice.get("quality", "")), bool(choice.get("english_only")))
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        except RuntimeError as exc:
+            raise HTTPException(status_code=409, detail=str(exc)) from exc
+        return {"started": True}
+
+    @app.get("/api/gpu")
+    def gpu_status() -> dict[str, Any]:
+        if gpu is None or not launch.is_installed():
+            return {"available": False}
+        return gpu.status()
+
+    @app.post("/api/gpu/install")
+    def install_gpu_support() -> dict[str, Any]:
+        if gpu is None:
+            raise HTTPException(status_code=503, detail="No supervisor attached")
+        try:
+            gpu.install()
+        except ValueError as exc:
+            raise HTTPException(status_code=400, detail=str(exc)) from exc
+        except RuntimeError as exc:
+            raise HTTPException(status_code=409, detail=str(exc)) from exc
+        return {"started": True}
 
     @app.get("/api/logs")
     def get_logs() -> dict[str, Any]:
@@ -582,7 +669,8 @@ def create_app(
         whisper_restarted = False
         if supervisor is not None and requires_restart(old_cfg, new_cfg):
             whisper_restarted = _whisper_server_changed(old_cfg.whisper, new_cfg.whisper)
-            supervisor.apply_config_change(restart_whisper=whisper_restarted)
+            # In a thread: loading a model takes a while, and the page must still answer
+            await run_in_threadpool(supervisor.apply_config_change, whisper_restarted)
             restarted = True
         return {
             "saved": True,
@@ -599,6 +687,18 @@ def create_app(
         # A short page is the last one: no cursor, so the UI stops offering more.
         next_before_id = items[-1]["id"] if items and len(items) >= limit else None
         return {"items": items, "next_before_id": next_before_id}
+
+    @app.get("/api/history/limit")
+    def get_history_limit() -> dict[str, Any]:
+        return {"max_entries": store.max_entries, "count": store.count()}
+
+    @app.put("/api/history/limit")
+    def set_history_limit(body: dict[str, Any]) -> dict[str, Any]:
+        limit = body.get("max_entries")
+        if type(limit) is not int or limit < 0:
+            raise HTTPException(status_code=400, detail="The limit must be a whole number, at least 0")
+        store.max_entries = limit
+        return {"max_entries": limit}
 
     @app.delete("/api/history/{entry_id}")
     def delete_history_entry(entry_id: int) -> dict[str, Any]:

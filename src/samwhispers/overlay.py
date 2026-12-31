@@ -27,6 +27,7 @@ from typing import TYPE_CHECKING, Any
 
 from PIL import Image, ImageDraw
 
+from samwhispers import launch
 from samwhispers.childjob import tie_to_parent
 
 if TYPE_CHECKING:
@@ -125,7 +126,7 @@ class OverlayController:
                 si.dwFlags |= subprocess.STARTF_USESHOWWINDOW
                 si.wShowWindow = 0
             self._proc = subprocess.Popen(
-                [sys.executable, "-m", "samwhispers.overlay"],
+                launch.overlay_command(),
                 stdin=subprocess.PIPE,
                 stdout=subprocess.DEVNULL,
                 stderr=subprocess.DEVNULL,

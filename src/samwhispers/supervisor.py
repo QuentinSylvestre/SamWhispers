@@ -17,7 +17,6 @@ from __future__ import annotations
 
 import collections
 import enum
-import json
 import logging
 import logging.handlers
 import os
@@ -27,17 +26,23 @@ import sys
 import threading
 import time
 from collections.abc import Callable
+from dataclasses import replace
 from pathlib import Path
 from types import FrameType
 from typing import TYPE_CHECKING, Any
+from urllib.parse import urlsplit
 
 if TYPE_CHECKING:
     from samwhispers.server import WhisperServerManager
     from samwhispers.webserver import WebServerHandle
 
+from samwhispers import __version__, launch, updates
 from samwhispers.childjob import tie_to_parent
+from samwhispers.engine import BUILT_IN, NVIDIA
 from samwhispers.notify import notify
 from samwhispers.overlay import OverlayController
+from samwhispers.ports import free_port
+from samwhispers.workersignals import BUSY_LINE, IDLE_LINE
 
 log = logging.getLogger("samwhispers.supervisor")
 # Lines printed by the worker, already formatted by its own logging.
@@ -62,6 +67,7 @@ class WorkerState(enum.Enum):
     STARTING = "starting"  # spawned, not yet confirmed healthy
     RUNNING = "running"
     PAUSED = "paused"
+    SETUP = "setup needed"  # fresh install: no speech model yet
 
 
 class WorkerSupervisor:
@@ -107,12 +113,36 @@ class WorkerSupervisor:
         self._shutdown_requested = threading.Event()
         self._relaunch_requested = threading.Event()
 
+        # Address of the settings page, for notifications
+        self.settings_url = "http://127.0.0.1:7891/"
+        self.page_works = True
+        self._worker_busy = False
+        self._on_busy_change: Callable[[], None] | None = None
+        # Where the managed whisper-server listens, if not where the config says
+        self._server_url: str | None = None
+        # Why the NVIDIA engine is not in use although it was chosen
+        self.engine_problem: str | None = None
+        self._starting_manager: WhisperServerManager | None = None
+        self._cancel_start = threading.Event()
+        # A model or engine is being downloaded: don't close the app for an update
+        self.downloading = False
+
     # --- public API -----------------------------------------------------
 
     @property
     def state(self) -> WorkerState:
         with self._lock:
             return self._state
+
+    @property
+    def busy(self) -> bool:
+        """Whether a dictation is being recorded or transcribed."""
+        return self._worker_busy
+
+    @property
+    def uses_gpu(self) -> bool:
+        manager = self._whisper_manager
+        return manager is not None and manager.uses_gpu
 
     @property
     def logs(self) -> list[str]:
@@ -126,20 +156,58 @@ class WorkerSupervisor:
 
     def start(self) -> None:
         """Start whisper-server (if managed), then the worker and monitor thread."""
-        self._stop_event.clear()
+        if self.needs_setup():
+            log.info("No speech model yet: waiting for the welcome page")
+            with self._lock:
+                self._set_state(WorkerState.SETUP)
+            return
+        with self._lock:
+            if not self._paused:
+                self._set_state(WorkerState.STARTING)
         self._start_startup_overlay()
         self._start_whisper()
         with self._lock:
-            self._paused = False
-            self._spawn()
+            if self._stop_event.is_set():
+                return
+            running = self._proc is not None and self._proc.poll() is None
+            if not running and not self._paused:  # else the page was quicker
+                self._terminate_proc()
+                self._spawn()
         if self._monitor_thread is None or not self._monitor_thread.is_alive():
             self._monitor_thread = threading.Thread(
                 target=self._monitor_loop, daemon=True, name="supervisor-monitor"
             )
             self._monitor_thread.start()
 
+    def start_in_background(self) -> None:
+        """Start without waiting: loading a large model takes a while."""
+
+        def run() -> None:
+            try:
+                self.start()
+            except Exception:
+                log.exception("SamWhispers failed to start")
+
+        threading.Thread(target=run, daemon=True, name="supervisor-start").start()
+
+    @property
+    def stopping(self) -> bool:
+        return self._stop_event.is_set()
+
+    def needs_setup(self) -> bool:
+        if not launch.is_installed():
+            return False
+        whisper = self._load_whisper_config()
+        return (
+            whisper is not None and whisper.managed and not Path(whisper.model_path).is_file()
+        )
+
     def restart(self) -> None:
         """Restart the worker child (used after a config save needing a reload)."""
+        if self.state == WorkerState.SETUP:
+            if not self.needs_setup():  # a model was chosen some other way
+                self.start_in_background()
+            return
         log.info("Restarting worker...")
         with self._lock:
             self._terminate_proc()
@@ -167,7 +235,7 @@ class WorkerSupervisor:
     def pause(self) -> None:
         """Stop the worker so it releases the hotkey/mic, without exiting the supervisor."""
         with self._lock:
-            if self._paused:
+            if self._paused or self._state == WorkerState.SETUP:
                 return
             self._paused = True
             self._terminate_proc()
@@ -188,6 +256,9 @@ class WorkerSupervisor:
     def shutdown(self) -> None:
         """Stop the worker, whisper-server, and the monitor; the supervisor exits."""
         self._stop_event.set()
+        starting = self._starting_manager
+        if starting is not None:
+            starting.stop()  # don't wait for a model that is still loading
         if self._startup_overlay is not None:
             self._startup_overlay.stop()
             self._startup_overlay = None
@@ -214,9 +285,11 @@ class WorkerSupervisor:
     def _build_cmd(self) -> list[str]:
         # The supervisor owns the managed whisper-server, so the worker always
         # runs unmanaged and just connects to it.
-        cmd = [sys.executable, "-m", "samwhispers", "worker", "--unmanaged-server"]
+        cmd = launch.worker_command("--unmanaged-server")
         if self._config_path:
             cmd += ["--config", self._config_path]
+        if self._server_url:
+            cmd += ["--server-url", self._server_url]
         if self._verbose:
             cmd.append("--verbose")
         return cmd
@@ -250,16 +323,22 @@ class WorkerSupervisor:
             if self._stop_event.is_set() or self._whisper_manager is not None:
                 return
             whisper_cfg = self._load_whisper_config()
+            self._server_url = None
+            self.engine_problem = None
             if whisper_cfg is None or not whisper_cfg.managed:
                 return
             try:
-                from samwhispers.server import WhisperServerManager
-
-                manager = WhisperServerManager(whisper_cfg)
-                manager.start()
-                self._whisper_manager = manager
+                whisper_cfg = self._with_free_port(whisper_cfg)
+                if whisper_cfg.server_bin == NVIDIA:
+                    self._whisper_manager = self._start_nvidia_engine(whisper_cfg)
+                if self._whisper_manager is None:
+                    if whisper_cfg.server_bin == NVIDIA:
+                        whisper_cfg = replace(whisper_cfg, server_bin=BUILT_IN)
+                    self._whisper_manager = self._start_engine(whisper_cfg)
                 log.info("Managed whisper-server started")
             except Exception:
+                if self._start_cancelled():
+                    return
                 log.exception(
                     "Failed to start managed whisper-server; "
                     "the worker may be unable to transcribe until this is fixed"
@@ -269,8 +348,66 @@ class WorkerSupervisor:
                     "Voice transcription unavailable \u2014 the speech engine failed to start",
                 )
 
+    def _with_free_port(self, whisper_cfg: Any) -> Any:
+        """Move whisper-server to another port if something else has its own."""
+        url = urlsplit(whisper_cfg.server_url)
+        if url.hostname not in ("127.0.0.1", "localhost"):
+            return whisper_cfg
+        wanted = url.port or 8080
+        port = free_port(wanted)
+        if port == wanted:
+            return whisper_cfg
+        log.warning("Port %d is in use; the speech engine uses %d instead", wanted, port)
+        self._server_url = f"{url.scheme}://{url.hostname}:{port}"
+        return replace(whisper_cfg, server_url=self._server_url)
+
+    def _start_engine(self, whisper_cfg: Any) -> WhisperServerManager:
+        from samwhispers.server import WhisperServerManager
+
+        manager = WhisperServerManager(whisper_cfg)
+        self._starting_manager = manager
+        try:
+            if self._start_cancelled():
+                raise RuntimeError("Another start or a stop was asked for")
+            manager.start()
+        except BaseException:
+            manager.stop()
+            raise
+        finally:
+            self._starting_manager = None
+        return manager
+
+    def _start_nvidia_engine(self, whisper_cfg: Any) -> WhisperServerManager | None:
+        """Start the NVIDIA engine, or return None if the card isn't really used."""
+        try:
+            manager = self._start_engine(whisper_cfg)
+        except Exception:
+            if self._start_cancelled():
+                raise
+            log.exception("The NVIDIA engine failed to start")
+        else:
+            deadline = time.monotonic() + 2.0  # its messages may still be on their way
+            while not manager.uses_gpu and time.monotonic() < deadline:
+                time.sleep(0.05)
+            if manager.uses_gpu:
+                return manager
+            manager.stop()
+        self.engine_problem = "The NVIDIA card could not be used, so the processor is used instead."
+        log.warning("%s", self.engine_problem)
+        notify("SamWhispers", self.engine_problem)
+        return None
+
+    def _start_cancelled(self) -> bool:
+        return self._stop_event.is_set() or self._cancel_start.is_set()
+
     def _stop_whisper(self) -> None:
+        # Don't wait for a model that is still loading: it is no longer wanted
+        self._cancel_start.set()
+        starting = self._starting_manager
+        if starting is not None:
+            starting.stop()
         with self._whisper_lock:
+            self._cancel_start.clear()
             manager, self._whisper_manager = self._whisper_manager, None
         if manager is not None:
             manager.stop()
@@ -287,6 +424,7 @@ class WorkerSupervisor:
 
     def _spawn(self) -> None:
         """Launch a fresh worker process. Caller holds the lock."""
+        self._set_busy(False)
         cmd = self._build_cmd()
         log.info("Starting worker: %s", " ".join(cmd))
         flags = (_CREATE_NO_WINDOW | _CREATE_NEW_PROCESS_GROUP) if sys.platform == "win32" else 0
@@ -300,7 +438,7 @@ class WorkerSupervisor:
         with self._log_lock:
             self._log_buffer.append("--- worker started ---")
         self._log_reader = threading.Thread(
-            target=self._read_worker_logs, daemon=True, name="worker-log-reader"
+            target=self._read_worker_logs, args=(self._proc,), daemon=True, name="worker-log-reader"
         )
         self._log_reader.start()
         self._set_state(WorkerState.STARTING)
@@ -320,19 +458,40 @@ class WorkerSupervisor:
                 proc.wait()
         if reader is not None:
             reader.join(timeout=2.0)
+        self._set_busy(False)
 
-    def _read_worker_logs(self) -> None:
-        """Read lines from worker stderr and append to the ring buffer."""
-        with self._lock:
-            proc = self._proc
-        if proc is None or proc.stderr is None:
+    def _read_worker_logs(self, proc: subprocess.Popen[str]) -> None:
+        """Read lines from worker stderr and append to the ring buffer.
+
+        Must not take the lock: whoever stops the worker holds it, and waits for us.
+        """
+        if proc.stderr is None:
             return
         for line in proc.stderr:
             line = line.rstrip("\n")
-            if line:
+            if line in (BUSY_LINE, IDLE_LINE):
+                if self._proc is proc:  # else it is being stopped
+                    self._set_busy(line == BUSY_LINE)
+            elif line:
                 with self._log_lock:
                     self._log_buffer.append(line)
                 _worker_log.info("%s", line)
+        if self._proc is proc:
+            self._set_busy(False)  # it has exited
+
+    def set_busy_listener(self, callback: Callable[[], None] | None) -> None:
+        self._on_busy_change = callback
+
+    def _set_busy(self, busy: bool) -> None:
+        if busy == self._worker_busy:
+            return
+        self._worker_busy = busy
+        callback = self._on_busy_change
+        if callback is not None:
+            try:
+                callback()
+            except Exception:
+                log.exception("Busy-change callback failed")
 
     def _set_state(self, state: WorkerState) -> None:
         """Update state and notify the listener. Caller holds the lock."""
@@ -341,6 +500,12 @@ class WorkerSupervisor:
         self._state = state
         if state == WorkerState.RUNNING:
             self._dismiss_startup_overlay()
+        if (
+            state in (WorkerState.RUNNING, WorkerState.SETUP)
+            and self.page_works
+            and launch.is_installed()
+        ):
+            updates.mark_started()
         callback = self._on_state_change
         if callback is not None:
             try:
@@ -383,7 +548,7 @@ class WorkerSupervisor:
                 notify(
                     "SamWhispers",
                     "SamWhispers couldn\u2019t start \u2014 click to open Logs",
-                    on_click_url="http://127.0.0.1:7891/#logs",
+                    on_click_url=f"{self.settings_url}#logs",
                 )
                 with self._lock:
                     if self._proc is proc:
@@ -399,7 +564,7 @@ class WorkerSupervisor:
                 notify(
                     "SamWhispers",
                     "SamWhispers stopped after repeated failures \u2014 click to open Logs",
-                    on_click_url="http://127.0.0.1:7891/#logs",
+                    on_click_url=f"{self.settings_url}#logs",
                 )
                 with self._lock:
                     if self._proc is proc:
@@ -482,21 +647,8 @@ def _setup_logging(verbose: bool) -> None:
     logging.basicConfig(level=logging.DEBUG if verbose else logging.INFO, handlers=handlers)
 
 
-def _python_launcher() -> str:
-    """Interpreter to relaunch ourselves with.
-
-    On Windows use pythonw.exe to avoid any console window flash.
-    CREATE_NO_WINDOW alone can still flash on some Windows versions.
-    """
-    if sys.platform == "win32":
-        pythonw = Path(sys.executable).with_name("pythonw.exe")
-        if pythonw.exists():
-            return str(pythonw)
-    return sys.executable
-
-
-def _relaunch_detached(args: Any = None) -> None:
-    """Start the supervisor as a detached background process, then return.
+def _launch_argv(args: Any = None) -> list[str]:
+    """Command-line arguments to start the supervisor again as it was started.
 
     Uses ``args`` (argparse namespace) when called from the detach path, or
     falls back to the module-level ``_launch_args`` dict for re-exec.
@@ -526,25 +678,12 @@ def _relaunch_detached(args: Any = None) -> None:
         extra_args.append("--no-web")
     if la.get("web_port") is not None:
         extra_args += ["--web-port", str(la["web_port"])]
-    cmd = [_python_launcher(), "-c",
-           f"import sys, json; sys.argv = ['samwhispers-supervisor'] + json.loads('{json.dumps(extra_args)}'); "
-           "from samwhispers.supervisor import main; main()"]
+    return extra_args
 
-    popen_kwargs: dict[str, Any] = {
-        "stdin": subprocess.DEVNULL,
-        "stdout": subprocess.DEVNULL,
-        "stderr": subprocess.DEVNULL,
-        "close_fds": True,
-    }
-    if sys.platform == "win32":
-        si = subprocess.STARTUPINFO()
-        si.dwFlags |= subprocess.STARTF_USESHOWWINDOW
-        si.wShowWindow = 0  # SW_HIDE
-        popen_kwargs["creationflags"] = _CREATE_NEW_PROCESS_GROUP | _CREATE_NO_WINDOW
-        popen_kwargs["startupinfo"] = si
-    else:
-        popen_kwargs["start_new_session"] = True
-    subprocess.Popen(cmd, **popen_kwargs)
+
+def _relaunch_detached(args: Any = None) -> None:
+    """Start the supervisor as a detached background process, then return."""
+    launch.spawn_background(launch.supervisor_command(*_launch_argv(args)))
     print("SamWhispers started in the background. Quit it from the tray icon.")
     print("Run with --foreground (-f) to keep it attached to this terminal.")
 
@@ -583,38 +722,25 @@ def main() -> None:
     )
     args = parser.parse_args()
 
-    # By default, detach to the background so the terminal is freed and closing
-    # it doesn't kill SamWhispers. --foreground keeps it attached (and is what
-    # the autostart service uses, since it manages the process itself).
-    if not args.foreground:
-        from samwhispers.singleinstance import is_running
-
-        if is_running():
-            print("SamWhispers is already running.")
-            if not args.no_web:
-                import webbrowser
-
-                url = f"http://127.0.0.1:{args.web_port or 7891}/"
-                print(f"Opening {url} ...")
-                try:
-                    webbrowser.open(url)
-                except Exception:
-                    pass
-            return
-        _relaunch_detached(args)
-        return
-
-    # Early-exit guard: mirrors the non-foreground branch's is_running() check.
-    # The real lock.acquire() below is still the authoritative gate; this is an
-    # optimization that avoids logging setup and resource allocation in the losing child.
     from samwhispers.singleinstance import is_running
 
     if is_running():
-        # Log to stderr directly: logging not yet configured at this point.
-        print(
-            "Another SamWhispers instance is already running; exiting.",
-            file=sys.stderr,
-        )
+        if args.foreground:
+            # Logging is not configured at this point, and pythonw has no stderr
+            if sys.stderr is not None:
+                print("Another SamWhispers instance is already running; exiting.", file=sys.stderr)
+            return
+        print("SamWhispers is already running.")
+        if not args.no_web:
+            _open_page(_running_settings_url(args.web_port))
+        return
+
+    # By default, detach to the background so the terminal is freed and closing
+    # it doesn't kill SamWhispers. --foreground keeps it attached (and is what
+    # the autostart service uses, since it manages the process itself). The
+    # installed app has no terminal to free.
+    if not args.foreground and not launch.is_installed():
+        _relaunch_detached(args)
         return
 
     _setup_logging(args.verbose)
@@ -639,8 +765,14 @@ def main() -> None:
 
     write_pid()
 
+    kind = "installed" if launch.is_installed() else "source copy"
+    log.info("SamWhispers %s (%s)", __version__, kind)
+    if launch.is_installed() and not args.config:
+        from samwhispers.config import write_installed_config
+
+        write_installed_config()
+
     supervisor = WorkerSupervisor(config_path=args.config, verbose=args.verbose)
-    supervisor.start()
 
     # Shared stop mechanism: the web endpoints call this to unblock the main thread.
     _main_stop = threading.Event()
@@ -648,14 +780,44 @@ def main() -> None:
     def _stop_main_loop() -> None:
         _main_stop.set()
 
-    web_handle = _start_web(supervisor, args.config, args.no_web, args.web_port, stop_callback=_stop_main_loop)
+    def _quit_app() -> None:
+        supervisor.request_shutdown()
+        _stop_main_loop()
+
+    def _announce_update(version: str) -> None:
+        threading.Thread(target=_say_update, args=(version,), daemon=True).start()
+
+    def _say_update(version: str) -> None:
+        while supervisor.busy:  # not in the middle of a dictation
+            time.sleep(0.5)
+        # Notifications can't be clicked on Windows, so say where to go
+        notify(
+            "SamWhispers",
+            f"Version {version} is ready. To install it now, choose \u201cRestart to update\u201d "
+            "in the tray menu or on the settings page. Otherwise it installs at the next start.",
+        )
+
+    updater = updates.Updater(
+        lambda: supervisor.busy or supervisor.downloading, _quit_app, _announce_update
+    )
+
+    from samwhispers.webserver import DEFAULT_PORT
+
+    # A port given on the command line is used as is, or not at all
+    effective_port = args.web_port or free_port(DEFAULT_PORT)
+    if not args.web_port and effective_port != DEFAULT_PORT:
+        log.warning(
+            "Port %d is in use; the settings page uses %d instead", DEFAULT_PORT, effective_port
+        )
+    web_handle = _start_web(
+        supervisor, args.config, args.no_web, effective_port,
+        stop_callback=_stop_main_loop, updater=updater,
+    )
 
     # Wait for uvicorn to confirm the bind before advertising the port.
     # serve() returns a handle immediately; the actual bind happens in a daemon thread.
     # Check is_ready first (success path), then thread liveness (failure path).
     # Shut down the handle before nulling it so no threads are orphaned.
-    from samwhispers.webserver import DEFAULT_PORT
-    effective_port = args.web_port or DEFAULT_PORT
     if web_handle is not None:
         deadline = time.monotonic() + 5.0
         while time.monotonic() < deadline:
@@ -680,8 +842,15 @@ def main() -> None:
             web_handle = None
 
     settings_url = web_handle.url if web_handle else None
-    if web_handle is not None:
+    if settings_url:
+        supervisor.settings_url = settings_url
         log.info("Config UI available at %s", settings_url)
+    elif not args.no_web:
+        supervisor.page_works = False
+        notify(
+            "SamWhispers",
+            f"The settings page could not open: port {effective_port} is used by another program.",
+        )
 
     # Write runtime metadata now that web topology and CSRF token are known
     from samwhispers.runtime import RuntimeMetadata, write_metadata
@@ -704,6 +873,15 @@ def main() -> None:
     except Exception:
         log.warning("Failed to write runtime metadata; CLI lifecycle may be limited")
 
+    # After the page and before the tray: neither has to wait for the model to load
+    supervisor.start_in_background()
+    updater.start()
+    if supervisor.needs_setup() and settings_url:
+        if args.foreground:  # started at login or after an update
+            notify("SamWhispers", "Open the settings from the tray icon to finish setup.")
+        else:
+            _open_page(settings_url)
+
     use_tray = not args.no_tray
     if use_tray:
         from samwhispers.tray import tray_available
@@ -720,7 +898,10 @@ def main() -> None:
             from samwhispers.tray import run_tray
 
             try:
-                run_tray(supervisor, settings_url, stop_event=_main_stop)
+                run_tray(
+                    supervisor, settings_url, stop_event=_main_stop, updater=updater,
+                    restart_args=_launch_argv(_launch_args),
+                )
             except Exception:
                 log.exception("Tray failed to start; falling back to headless mode")
                 use_tray = False
@@ -745,9 +926,30 @@ def main() -> None:
         delete_pid()
         lock.release()
 
+    if launch.is_installed():
+        updates.mark_started()  # closed normally
+
     # Post-loop: check if a relaunch was requested
     if supervisor._relaunch_requested.is_set():
         _relaunch_detached()
+
+
+def _running_settings_url(port: int | None) -> str:
+    """Address of the settings page of the copy that is running."""
+    from samwhispers.runtime import read_metadata
+
+    meta = read_metadata()
+    return f"http://127.0.0.1:{(meta.web_port if meta else None) or port or 7891}/"
+
+
+def _open_page(url: str) -> None:
+    import webbrowser
+
+    print(f"Opening {url} ...")
+    try:
+        webbrowser.open(url)
+    except Exception:
+        log.debug("Could not open the browser", exc_info=True)
 
 
 def _start_web(
@@ -756,6 +958,7 @@ def _start_web(
     no_web: bool,
     port: int | None,
     stop_callback: Callable[[], None] | None = None,
+    updater: updates.Updater | None = None,
 ) -> WebServerHandle | None:
     """Start the config web UI in a background thread, or return None."""
     if no_web:
@@ -772,7 +975,10 @@ def _start_web(
     try:
         from samwhispers.webserver import DEFAULT_PORT, create_app, serve
 
-        app = create_app(supervisor, config_path=config_path, stop_callback=stop_callback)
+        app = create_app(
+            supervisor, config_path=config_path, stop_callback=stop_callback,
+            updater=updater, restart_args=_launch_argv(_launch_args),
+        )
         handle = serve(app, port=port or DEFAULT_PORT)
         return handle
     except Exception:

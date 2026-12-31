@@ -205,6 +205,7 @@ def main() -> None:
     sp_worker.add_argument("-c", "--config", help="Path to config.toml", default=None)
     sp_worker.add_argument("-v", "--verbose", action="store_true", help="Enable debug logging")
     sp_worker.add_argument("--unmanaged-server", action="store_true", help="Do not manage whisper-server")
+    sp_worker.add_argument("--server-url", help="Address of whisper-server", default=None)
     sp_worker.add_argument("--version", action="version", version=f"samwhispers {__version__}")
     sp_worker.set_defaults(func=lambda args: _run_worker(args))
 
@@ -237,6 +238,8 @@ def _run_worker(args: argparse.Namespace) -> None:
     from samwhispers.config import load_config
 
     config = load_config(args.config)
+    if args.server_url:
+        config.whisper.server_url = args.server_url
     app = SamWhispers(config, manage_server=not args.unmanaged_server)
 
     try:

@@ -2,13 +2,17 @@
 
 from __future__ import annotations
 
+import sqlite3
 from pathlib import Path
 
 from samwhispers.history import HistoryStore
 
 
 def _store(tmp_path: Path, **kw: object) -> HistoryStore:
-    return HistoryStore(tmp_path / "history.db", **kw)  # type: ignore[arg-type]
+    store = HistoryStore(tmp_path / "history.db")
+    for name, value in kw.items():
+        setattr(store, name, value)
+    return store
 
 
 def test_add_and_get(tmp_path: Path) -> None:
@@ -92,3 +96,26 @@ def test_persists_across_instances(tmp_path: Path) -> None:
     reopened = _store(tmp_path)
     assert reopened.count() == 1
     assert reopened.list()[0]["text"] == "persisted"
+
+
+def test_limit_is_shared_and_nothing_is_deleted_before_it_is_set(tmp_path: Path) -> None:
+    one, other = _store(tmp_path), _store(tmp_path)
+    for i in range(1005):
+        one.add(str(i))
+    assert one.count() == 1005
+    other.max_entries = 1003
+    one.add("last")
+    assert one.count() == 1003
+
+
+def test_history_written_now_can_still_be_read_by_version_0_1_0(tmp_path: Path) -> None:
+    store = _store(tmp_path, max_entries=5)
+    store.add("hello", language="en", duration_ms=10)
+    with sqlite3.connect(store.path) as conn:  # the statements 0.1.0 uses
+        conn.execute(
+            "INSERT INTO transcriptions "
+            "(created_at, language, text, translated_text, duration_ms, cleanup_used) "
+            "VALUES ('2026', 'en', 'old', NULL, 1, 0)"
+        )
+        rows = conn.execute("SELECT text FROM transcriptions ORDER BY id DESC LIMIT 5").fetchall()
+    assert rows == [("old",), ("hello",)]

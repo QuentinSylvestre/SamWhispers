@@ -4,7 +4,8 @@ build-backend = "setuptools.build_meta"
 
 [project]
 name = "samwhispers"
-version = "0.1.0"
+dynamic = ["version"]
+license = { text = "MIT" }
 requires-python = ">=3.11"
 dependencies = [
     "sounddevice>=0.4",
@@ -21,12 +22,17 @@ dependencies = [
 
 [project.optional-dependencies]
 dev = ["pytest>=8.0", "respx>=0.21", "mypy>=1.8", "ruff>=0.3"]
+# To build the installable app: see packaging/
+package = ["pyinstaller==6.22.3", "velopack==1.2.161"]
 
 [project.scripts]
 samwhispers = "samwhispers.__main__:main"
 samwhispers-supervisor = "samwhispers.supervisor:main"
 samwhispers-setup = "samwhispers.bootstrap:main"
 samwhispers-autostart = "samwhispers.autostart:main"
+
+[tool.setuptools.dynamic]
+version = { attr = "samwhispers.__version__" }
 
 [tool.setuptools.packages.find]
 where = ["src"]

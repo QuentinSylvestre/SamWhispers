@@ -30,6 +30,10 @@ CREATE TABLE IF NOT EXISTS transcriptions (
 );
 CREATE INDEX IF NOT EXISTS idx_transcriptions_created_at
     ON transcriptions (created_at DESC);
+CREATE TABLE IF NOT EXISTS settings (
+    key TEXT PRIMARY KEY,
+    value TEXT NOT NULL
+);
 """
 
 
@@ -52,9 +56,8 @@ def default_db_path() -> Path:
 class HistoryStore:
     """Append-only-ish store of transcription results with search and pruning."""
 
-    def __init__(self, path: Path | str | None = None, max_entries: int = 1000) -> None:
+    def __init__(self, path: Path | str | None = None) -> None:
         self.path = Path(path) if path is not None else default_db_path()
-        self.max_entries = max_entries
         self.path.parent.mkdir(parents=True, exist_ok=True)
         with self._connect() as conn:
             conn.executescript(_SCHEMA)
@@ -66,6 +69,31 @@ class HistoryStore:
         conn.execute("PRAGMA busy_timeout=5000")
         return conn
 
+    @staticmethod
+    def _limit(conn: sqlite3.Connection) -> int:
+        row = conn.execute("SELECT value FROM settings WHERE key = 'max_entries'").fetchone()
+        return int(row["value"]) if row else 0
+
+    @property
+    def max_entries(self) -> int:
+        """How many entries to keep; 0 (also the default) keeps them all.
+
+        Stored with the history, not in each copy's settings: a source copy and
+        an installed one share the history, and the lower of two limits would
+        delete what the other one is meant to keep.
+        """
+        with self._connect() as conn:
+            return self._limit(conn)
+
+    @max_entries.setter
+    def max_entries(self, limit: int) -> None:
+        with self._connect() as conn:
+            conn.execute(
+                "INSERT INTO settings (key, value) VALUES ('max_entries', ?) "
+                "ON CONFLICT (key) DO UPDATE SET value = excluded.value",
+                (str(limit),),
+            )
+
     def add(
         self,
         text: str,
@@ -75,7 +103,7 @@ class HistoryStore:
         cleanup_used: bool = False,
         translated_text: str | None = None,
     ) -> int:
-        """Insert a transcription and prune to ``max_entries``. Returns the row id."""
+        """Insert a transcription and prune to the limit. Returns the row id."""
         created_at = datetime.now(timezone.utc).isoformat()
         with self._connect() as conn:
             cur = conn.execute(
@@ -85,11 +113,12 @@ class HistoryStore:
                 (created_at, language, text, translated_text, duration_ms, int(cleanup_used)),
             )
             row_id = int(cur.lastrowid or 0)
-            if self.max_entries > 0:
+            limit = self._limit(conn)
+            if limit > 0:
                 conn.execute(
                     "DELETE FROM transcriptions WHERE id NOT IN "
                     "(SELECT id FROM transcriptions ORDER BY id DESC LIMIT ?)",
-                    (self.max_entries,),
+                    (limit,),
                 )
         return row_id
 

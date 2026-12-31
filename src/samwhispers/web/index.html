@@ -152,6 +152,19 @@ button.primary:disabled, button.primary[aria-disabled=true] { opacity: .5; curso
   .brand-logo { height: 40px; }
   .field { grid-template-columns: 1fr; }
 }
+/* First start of the installed app: only the welcome page */
+body.setup #sidebar, body.setup .menu-toggle, body.setup .page { display: none; }
+body.setup .content { grid-column: 1 / -1; width: 100%; margin-left: auto; margin-right: auto; }
+#page-welcome { display: none; }
+body.setup #page-welcome { display: block; }
+.choice { display: flex; gap: 10px; align-items: flex-start; padding: 8px 0; cursor: pointer; }
+.choice input { margin-top: 4px; flex: none; }
+.choice .hint { display: block; }
+#page-welcome fieldset { border: 0; padding: 0; margin: 0 0 14px; }
+#page-welcome legend { font-weight: 600; padding: 0; margin-bottom: 4px; }
+progress { width: 100%; height: 10px; }
+.release-notes { white-space: pre-wrap; margin: 10px 0 0; font: inherit; color: var(--muted); }
+.path { word-break: break-all; }
 @media (min-width: 769px) { .menu-toggle { display: none; } }
 </style>
 </head>
@@ -182,6 +195,32 @@ button.primary:disabled, button.primary[aria-disabled=true] { opacity: .5; curso
   <button onclick="loadAll()" style="margin-top:8px">Retry</button>
 </div>
 
+<!-- First start of the installed app -->
+<div class="page" id="page-welcome">
+  <h2 class="page-title">Welcome to SamWhispers</h2>
+  <p class="page-desc">Press a key, speak, and your words are typed where your cursor is. Speech is turned into text on this computer. First, it needs a speech model.</p>
+  <div class="card">
+    <form id="welcomeForm">
+      <fieldset>
+        <legend>What will you speak?</legend>
+        <label class="choice"><input type="radio" name="lang" value="any" checked /><span>Any language<span class="hint">Detected each time you speak.</span></span></label>
+        <label class="choice"><input type="radio" name="lang" value="en" /><span>English only<span class="hint">More accurate if you only dictate in English.</span></span></label>
+      </fieldset>
+      <fieldset>
+        <legend>Speed or accuracy?</legend>
+        <label class="choice"><input type="radio" name="quality" value="fast" checked /><span>Fast (150 MB)<span class="hint">Works on any computer.</span></span></label>
+        <label class="choice"><input type="radio" name="quality" value="accurate" /><span>More accurate (490 MB)<span class="hint">Slower. For a recent computer.</span></span></label>
+      </fieldset>
+      <button class="primary" id="btnWelcome">Download and start</button>
+    </form>
+    <div id="welcomeProgress" hidden>
+      <progress id="welcomeBar" max="1" value="0" aria-label="Download progress"></progress>
+    </div>
+    <p id="welcomeStatus" role="status"></p>
+  </div>
+  <p class="hint">You can change all of this later in the settings.</p>
+</div>
+
 <!-- Settings -->
 <div class="page active" id="page-settings">
   <h2 class="page-title">Settings</h2>
@@ -191,6 +230,7 @@ button.primary:disabled, button.primary[aria-disabled=true] { opacity: .5; curso
     <button id="btnPause">Pause</button>
     <button id="btnRestart">Restart worker</button>
     <button id="btnRestartAll">Restart SamWhispers</button>
+    <button id="btnQuit" hidden>Quit SamWhispers</button>
     <button id="btnReload">Reload from disk</button>
   </div>
 
@@ -224,6 +264,12 @@ button.primary:disabled, button.primary[aria-disabled=true] { opacity: .5; curso
       <div class="stack">
         <select data-path="whisper.server_bin" data-models="servers"></select>
         <div class="hint">On the processor, pick a small model (base or small): large ones take far longer than you speak.</div>
+        <div id="gpuBox" hidden>
+          <div id="gpuText"></div>
+          <button id="btnGpu" style="margin-top:8px"></button>
+          <progress id="gpuBar" max="1" value="0" hidden aria-label="Download progress"></progress>
+          <div class="hint" id="gpuStatus" role="status"></div>
+        </div>
       </div>
     </div>
     <div class="field" data-show-when="whisper.managed=true"><label>Model</label>
@@ -334,6 +380,26 @@ button.primary:disabled, button.primary[aria-disabled=true] { opacity: .5; curso
     </div>
   </details>
 
+  <div class="card" id="about">
+    <h3>About</h3>
+    <div class="field"><label>Version</label><div id="aboutVersion"></div></div>
+    <div class="field"><label>Settings file</label><div class="path" id="aboutSettings"></div></div>
+    <div class="field"><label>History and models</label><div class="path" id="aboutData"></div></div>
+    <div class="field" id="updateField" hidden><label>Updates</label>
+      <div class="stack">
+        <div id="updateStatus" role="status"></div>
+        <div>
+          <button id="btnUpdate" class="primary" hidden>Restart to update</button>
+          <button id="btnCheckUpdate">Check for updates</button>
+        </div>
+        <details id="updateNotes" hidden>
+          <summary>What's new</summary>
+          <pre class="release-notes" id="updateNotesText"></pre>
+        </details>
+      </div>
+    </div>
+  </div>
+
   <div class="savebar">
     <button class="primary" id="btnSave">Save</button>
     <span class="hint save-msg" role="status"></span>
@@ -347,8 +413,12 @@ button.primary:disabled, button.primary[aria-disabled=true] { opacity: .5; curso
   <div class="card">
     <h3>Retention</h3>
     <div class="field"><label>Save transcriptions</label><input type="checkbox" data-path="history.enabled" data-type="bool" /></div>
-    <div class="field"><label>Max entries</label><input type="number" min="0" step="1" data-path="history.max_entries" data-type="number" /></div>
-    <div class="hint">0 = unlimited</div>
+    <div class="field"><label>Entries to keep</label>
+      <div class="stack">
+        <input type="number" min="0" step="1" id="histLimit" />
+        <div class="hint">0 keeps them all. Beyond the limit, the oldest are deleted at the next dictation. Applies immediately, to every SamWhispers on this computer.</div>
+      </div>
+    </div>
   </div>
   <div class="savebar">
     <button class="primary" id="btnSaveHistory">Save</button>
@@ -932,19 +1002,183 @@ document.getElementById("btnRestartAll").addEventListener("click", async () => {
   try {
     await api("POST", "/api/supervisor/restart");
     toast("Restarting SamWhispers\u2026", "ok");
-    let tries = 0;
-    const poll = setInterval(async () => {
-      tries++;
-      try { await api("GET", "/api/status"); clearInterval(poll); if (JSON.stringify(state.config) === atClick) isDirty = false; location.reload(); }
-      catch (_) { if (tries >= 8) clearInterval(poll); }
-    }, 2000);
+    reloadWhenRestarted(atClick);
   } catch (e) { toast("Restart failed: " + e.message, "err"); }
+});
+
+// Reload once the page is served by the new process. An update takes a while.
+let appInstance = null;
+function reloadWhenRestarted(atClick) {
+  const before = appInstance;
+  let tries = 0;
+  const poll = setInterval(async () => {
+    if (++tries > 90) { clearInterval(poll); toast("SamWhispers is not back at this address. Try Open settings in its tray menu.", "err"); return; }
+    let now;
+    try { now = (await api("GET", "/api/status")).instance; } catch (_) { return; }
+    if (now === before) return;
+    clearInterval(poll);
+    if (JSON.stringify(state.config) === atClick) isDirty = false;
+    location.reload();
+  }, 2000);
+}
+
+// --- First start ---
+async function loadSetup() {
+  let s;
+  try { s = await api("GET", "/api/setup"); } catch (_) { return; }
+  const showing = document.body.classList.contains("setup");
+  if (!s.needed && !s.running) {
+    if (showing) {  // just finished
+      document.body.classList.remove("setup");
+      await loadAll();
+      document.querySelector("#page-settings .page-title").focus();
+      toast(`Ready. ${s.done ? "The record key is " + getPath(state.config, "hotkey.key") + "." : ""}`, "ok");
+    }
+    return;
+  }
+  document.body.classList.add("setup");
+  const out = document.getElementById("welcomeStatus");
+  document.getElementById("welcomeForm").hidden = s.running;
+  document.getElementById("welcomeProgress").hidden = !s.running;
+  if (s.running) {
+    document.getElementById("welcomeBar").value = s.total ? s.downloaded / s.total : 0;
+    out.textContent = `Downloading: ${fmtMB(s.downloaded)}${s.total ? " of " + fmtMB(s.total) : ""}. You can close this page; it carries on.`;
+    setTimeout(loadSetup, 1000);
+  } else {
+    out.textContent = s.error ? "It didn't work: " + s.error : "";
+  }
+}
+
+document.getElementById("welcomeForm").addEventListener("submit", async (e) => {
+  e.preventDefault();
+  const form = new FormData(e.target);
+  try {
+    await api("POST", "/api/setup", { quality: form.get("quality"), english_only: form.get("lang") === "en" });
+    loadSetup();
+  } catch (err) { document.getElementById("welcomeStatus").textContent = err.message; }
+});
+
+// --- NVIDIA support ---
+const GPU_STEPS = { unpacking: "Unpacking\u2026", checking: "Checking that the card is used\u2026" };
+let gpuTimer, gpuWasBusy = false;
+
+async function loadGpu() {
+  let g;
+  try { g = await api("GET", "/api/gpu"); } catch (_) { return; }
+  const show = g.available && (!g.installed || g.outdated || g.step || g.error || g.problem);
+  document.getElementById("gpuBox").hidden = !show;
+  if (gpuWasBusy && !g.step && !g.error) {
+    toast("NVIDIA support is on.", "ok");
+    if (!isDirty) await loadAll();
+  }
+  gpuWasBusy = !!g.step;
+  if (!show) return;
+  const size = `${fmtMB(g.download_size)} to download, ${(g.disk_size / 1e9).toFixed(1)} GB on disk`;
+  document.getElementById("gpuText").textContent = g.outdated
+    ? "This version of SamWhispers comes with a newer NVIDIA engine."
+    : g.installed ? "" : `This computer has an ${g.card}. It is much faster than the processor.`;
+  const btn = document.getElementById("btnGpu");
+  btn.hidden = !!g.step || (g.installed && !g.outdated);
+  btn.textContent = `${g.outdated ? "Update" : "Get"} NVIDIA support (${size})`;
+  const bar = document.getElementById("gpuBar");
+  bar.hidden = g.step !== "downloading";
+  bar.value = g.downloaded / g.download_size;
+  document.getElementById("gpuStatus").textContent = g.step === "downloading"
+    ? `Downloading: ${fmtMB(g.downloaded)} of ${fmtMB(g.download_size)}`
+    : GPU_STEPS[g.step] || g.error || g.problem || "";
+  clearTimeout(gpuTimer);
+  if (g.step) gpuTimer = setTimeout(loadGpu, 1000);
+}
+
+document.getElementById("btnGpu").addEventListener("click", async () => {
+  try { await api("POST", "/api/gpu/install"); loadGpu(); }
+  catch (e) { document.getElementById("gpuStatus").textContent = e.message; }
+});
+
+// --- About and updates ---
+async function loadAbout() {
+  try {
+    const a = await api("GET", "/api/about");
+    document.getElementById("aboutVersion").textContent =
+      a.installed ? `${a.version} (installed app)` : `${a.version} (source copy in ${a.program})`;
+    document.getElementById("aboutSettings").textContent = a.settings;
+    document.getElementById("btnQuit").hidden = !a.quit_button;
+    document.getElementById("aboutData").textContent = a.data;
+  } catch (_) {}
+}
+
+document.getElementById("btnQuit").addEventListener("click", async () => {
+  if (!okToDiscard()) return;
+  isDirty = false;
+  try { await api("POST", "/api/supervisor/shutdown"); toast("SamWhispers is closed.", "ok"); }
+  catch (e) { toast(e.message, "err"); }
+});
+
+let updateTimer;
+async function loadUpdates() {
+  let u;
+  try { u = await api("GET", "/api/updates"); } catch (_) { return; }
+  document.getElementById("updateField").hidden = !u.supported;
+  if (!u.supported) return;
+  const when = u.last_check ? ` Last checked ${new Date(u.last_check * 1000).toLocaleString()}.` : "";
+  const text = {
+    checking: "Checking\u2026",
+    downloading: `Downloading version ${u.available} (${u.progress}%)\u2026`,
+    ready: `Version ${u.available} is ready. It installs when you restart, or at the next start.`,
+    restarting: "Installing the update\u2026",
+    idle: u.error ? "" : u.last_check ? "You have the latest version." : "",
+  }[u.state] || "";
+  document.getElementById("updateStatus").textContent =
+    text + (u.error ? ` The last check failed: ${u.error.replace(/\.?$/, ".")}` : "") + when;
+  document.getElementById("btnUpdate").hidden = u.state !== "ready";
+  document.getElementById("btnCheckUpdate").disabled = ["checking", "downloading", "restarting"].includes(u.state);
+  document.getElementById("updateNotes").hidden = !u.notes;
+  document.getElementById("updateNotesText").textContent = u.notes || "";
+  clearTimeout(updateTimer);
+  if (u.state === "checking" || u.state === "downloading") updateTimer = setTimeout(loadUpdates, 1000);
+}
+
+document.getElementById("btnCheckUpdate").addEventListener("click", async () => {
+  try { await api("POST", "/api/updates/check"); loadUpdates(); }
+  catch (e) { toast(e.message, "err"); }
+});
+
+document.getElementById("btnUpdate").addEventListener("click", async () => {
+  if (!okToDiscard()) return;
+  const atClick = JSON.stringify(state.config);
+  try {
+    await api("POST", "/api/updates/restart");
+    toast("Installing the update\u2026", "ok");
+    reloadWhenRestarted(atClick);
+  } catch (e) { toast(e.message, "err"); }
+});
+
+// --- History limit (stored with the history, not in the settings) ---
+async function loadHistoryLimit() {
+  try { document.getElementById("histLimit").value = (await api("GET", "/api/history/limit")).max_entries; }
+  catch (_) {}
+}
+
+document.getElementById("histLimit").addEventListener("change", async (e) => {
+  const limit = Number(e.target.value);
+  try {
+    if (e.target.value === "" || !e.target.checkValidity()) throw new Error("Enter a whole number, at least 0.");
+    const { count } = await api("GET", "/api/history/limit");
+    if (limit && limit < count
+        && !confirm(`Your history has ${count} entries. Keep only the ${limit} most recent?`)) {
+      loadHistoryLimit();
+      return;
+    }
+    await api("PUT", "/api/history/limit", { max_entries: limit });
+    toast("Saved.", "ok");
+  } catch (err) { toast(err.message, "err"); loadHistoryLimit(); }
 });
 
 // --- Status ---
 async function loadStatus() {
   try {
-    const { state: s } = await api("GET", "/api/status");
+    const { state: s, instance } = await api("GET", "/api/status");
+    appInstance ??= instance;
     document.getElementById("statusDot").className = `dot ${s}`;
     document.getElementById("statusText").textContent = s;
     document.getElementById("btnPause").textContent = s === "paused" ? "Resume" : "Pause";
@@ -1156,7 +1390,13 @@ document.getElementById("btnAddSnippet").addEventListener("click", () => {
 // --- Boot ---
 loadAll();
 loadStatus();
+loadSetup();
+loadGpu();
+loadAbout();
+loadUpdates();
+loadHistoryLimit();
 openPageFromHash();
+setInterval(() => { if (!document.hidden) loadUpdates(); }, 60000);
 
 // Status polling: 5s stable, 2s during transitions, pause when hidden
 let statusInterval = 5000;

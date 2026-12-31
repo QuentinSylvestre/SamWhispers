@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import sys
 import tempfile
 from dataclasses import asdict, dataclass, field
@@ -71,27 +72,49 @@ def _win_startupinfo() -> Any:
     return si
 
 
-def _win_check_private(path: Path) -> bool:
-    """Windows: reject broad ACEs (Everyone, Users, Authenticated Users)."""
-    try:
-        import subprocess
+# Who may not read the token: everyone, users, signed-in/interactive/network/anonymous.
+_BROAD_TRUSTEES = {"WD", "BU", "AU", "IU", "NU", "AN", "BG"}
 
-        result = subprocess.run(
-            ["icacls", str(path)],
-            capture_output=True, text=True, timeout=5,
-            creationflags=0x08000000,
-            startupinfo=_win_startupinfo(),
-        )
-        if result.returncode != 0:
-            return False
-        output = result.stdout.lower()
-        broad_sids = ("everyone", "users", "authenticated users", "\\users")
-        for sid in broad_sids:
-            if sid in output:
-                return False
-        return True
-    except Exception:
+
+def _win_check_private(path: Path) -> bool:
+    """Windows: reject files that a broad group (Everyone, Users...) can open.
+
+    Reads the permissions as SDDL, which names groups by code: the text that
+    icacls prints is translated, and starts with the path (C:\\Users\\...).
+    """
+    try:
+        sddl = _win_sddl(path)
+    except OSError:
         return False
+    if "D:" not in sddl:
+        return False  # no access list at all means full access for everyone
+    return not _BROAD_TRUSTEES & set(re.findall(r"\([^)]*;([^;)]+)\)", sddl))
+
+
+def _win_sddl(path: Path) -> str:
+    import ctypes
+    from ctypes import wintypes
+
+    advapi32 = ctypes.WinDLL("advapi32", use_last_error=True)  # type: ignore[attr-defined,unused-ignore]
+    dacl = 4  # DACL_SECURITY_INFORMATION
+    needed = wintypes.DWORD()
+    advapi32.GetFileSecurityW(str(path), dacl, None, 0, ctypes.byref(needed))
+    descriptor = ctypes.create_string_buffer(needed.value)
+    if not needed.value or not advapi32.GetFileSecurityW(
+        str(path), dacl, descriptor, needed, ctypes.byref(needed)
+    ):
+        raise OSError(f"Could not read the permissions of {path}")
+    text = wintypes.LPWSTR()
+    if not advapi32.ConvertSecurityDescriptorToStringSecurityDescriptorW(
+        descriptor, 1, dacl, ctypes.byref(text), None
+    ):
+        raise OSError(f"Could not read the permissions of {path}")
+    try:
+        return text.value or ""
+    finally:
+        free = ctypes.WinDLL("kernel32").LocalFree  # type: ignore[attr-defined,unused-ignore]
+        free.argtypes = [ctypes.c_void_p]
+        free(text)
 
 
 def _set_private(path: Path) -> bool:
@@ -107,18 +130,18 @@ def _set_private(path: Path) -> bool:
 
 
 def _win_set_private(path: Path) -> bool:
-    """Windows: restrict ACL to current user + SYSTEM + Administrators."""
+    """Windows: restrict access to the file's owner, SYSTEM and Administrators.
+
+    Named by SID: account names differ by language and by kind of account.
+    """
     try:
         import subprocess
 
-        username = os.environ.get("USERNAME", "")
-        if not username:
-            return False
         result = subprocess.run(
             ["icacls", str(path), "/inheritance:r",
-             "/grant:r", f'"{username}":F',
-             "/grant:r", "SYSTEM:F",
-             "/grant:r", "Administrators:F"],
+             "/grant:r", "*S-1-3-4:F",  # owner
+             "/grant:r", "*S-1-5-18:F",  # SYSTEM
+             "/grant:r", "*S-1-5-32-544:F"],  # Administrators
             capture_output=True, text=True, timeout=5,
             creationflags=0x08000000,
             startupinfo=_win_startupinfo(),
