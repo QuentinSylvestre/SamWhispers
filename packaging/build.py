@@ -36,7 +36,10 @@ from samwhispers.engine import CPU_ARCHIVES  # noqa: E402
 from samwhispers.updates import PACK_ID  # noqa: E402
 
 WINDOWS = sys.platform == "win32"
-HIDDEN = ("samwhispers.webserver", "samwhispers.tray", "samwhispers.app", "samwhispers.overlay")
+HIDDEN = (
+    "samwhispers.webserver", "samwhispers.tray", "samwhispers.app", "samwhispers.overlay",
+    "PIL._tkinter_finder",  # images in the overlay, on Linux
+)
 
 
 def _remove_read_only(remove: Callable[[str], None], path: str, _error: BaseException) -> None:
@@ -249,6 +252,9 @@ def main() -> None:
     shutil.copytree(fetch_engine(work, args.cache.resolve()), internal / "engine", symlinks=True)
     if not WINDOWS:
         bundle_xclip(internal / "bin")
+        # ALSA loads plug-ins (PulseAudio, PipeWire) from a folder that differs between
+        # distributions, so only the system's own copy finds them. Every desktop has it.
+        (internal / "libasound.so.2").unlink()
     shutil.copy2(ROOT / "LICENSE", app / "LICENSE.txt")
     write_notices(app / "THIRD-PARTY-NOTICES.txt")
     run_vpk(app, out, args.version, args.notes.resolve() if args.notes else None)

@@ -11,6 +11,7 @@ keeps the user's files. Each folder holds what build.py wrote for one version.
 from __future__ import annotations
 
 import argparse
+import contextlib
 import json
 import os
 import re
@@ -138,6 +139,38 @@ class Copy:
             time.sleep(0.2)
         time.sleep(1)  # runtime.json goes a little before the process
 
+    def runs(self, role: str, library: str) -> bool:
+        """Whether that part of the app is running with a library of the package (Linux)."""
+        for maps in Path("/proc").glob("[0-9]*/maps"):
+            try:
+                command = (maps.parent / "cmdline").read_bytes().split(b"\0")
+                if role.encode() in command and f"/_internal/{library}" in maps.read_text():
+                    return True
+            except OSError:
+                pass  # ended, or someone else's
+        return False
+
+    def show_overlay(self) -> None:
+        """Take the overlay through a dictation: it must keep working to the end."""
+        overlay = subprocess.Popen(
+            [self.program, "overlay"], env=self.env, stdin=subprocess.PIPE,
+            stdout=subprocess.DEVNULL, stderr=subprocess.PIPE, text=True,
+        )
+        assert overlay.stdin and overlay.stderr
+        time.sleep(3)
+        for state in ("recording", "processing", "ready", "idle"):
+            message = json.dumps({"state": state, "level": 0.5, "text": ""})
+            try:
+                overlay.stdin.write(message + "\n")
+                overlay.stdin.flush()
+            except OSError:
+                break  # it has ended; its exit code says why
+            time.sleep(0.5)
+        with contextlib.suppress(OSError):
+            overlay.stdin.close()
+        code = overlay.wait(15)
+        assert code == 0, f"the overlay failed: {overlay.stderr.read()}"
+
     def transcribe(self) -> str:
         """Send the sample to the packaged engine, as the worker does."""
         port = re.findall(r"whisper-server is ready on port (\d+)", self.log())[-1]
@@ -199,9 +232,14 @@ def main() -> None:
         a.api("api/setup", {"quality": "fast", "english_only": True})
         a.wait("setup", lambda: a.api("api/setup").get("needed") is False, 600)
         a.wait_state("running")
+        if sys.platform == "linux":
+            # The build machine has PortAudio, most desktops don't
+            a.wait("the audio library of the package", lambda: a.runs("worker", "libportaudio"))
+            a.wait("the overlay", lambda: a.runs("overlay", "libtcl"))
         text = a.transcribe()
         say(f"The engine heard: {text.strip()!r}")
         assert "country" in text, "wrong text"
+        a.show_overlay()
 
         say("Update when asked to")
         a.api("api/history/limit", {"max_entries": 7}, "PUT")

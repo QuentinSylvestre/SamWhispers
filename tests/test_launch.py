@@ -87,8 +87,11 @@ def test_started_programs_do_not_load_the_bundled_libraries(
 ) -> None:
     monkeypatch.setenv("LD_LIBRARY_PATH", "/tmp/.mount_x/_internal:/mine")
     monkeypatch.setenv("LD_LIBRARY_PATH_ORIG", "/mine")
+    monkeypatch.setenv("PYINSTALLER_RESET_ENVIRONMENT", "")
     launch.use_system_libraries()
     assert os.environ["LD_LIBRARY_PATH"] == "/mine"
+    if sys.platform == "linux":  # else the overlay can't load its window library
+        assert os.environ["PYINSTALLER_RESET_ENVIRONMENT"] == "1"
     monkeypatch.setenv("LD_LIBRARY_PATH", "/tmp/.mount_x/_internal")
     launch.use_system_libraries()
     assert "LD_LIBRARY_PATH" not in os.environ
@@ -108,3 +111,16 @@ def test_new_version_leaves_the_folder_of_the_old_one(
     monkeypatch.setattr(launch.os, "chdir", moved.append)
     launch.leave_old_version_folder()
     assert moved == [Path.home()]
+
+
+def test_bundled_library_is_found_without_the_system_one(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from ctypes import util
+
+    monkeypatch.setattr(util, "find_library", lambda name: "system" if name == "c" else None)
+    monkeypatch.setattr(sys, "_MEIPASS", str(tmp_path), raising=False)
+    (tmp_path / "libportaudio.so.2").touch()
+    launch.find_bundled_libraries()
+    assert util.find_library("portaudio") == str(tmp_path / "libportaudio.so.2")
+    assert util.find_library("c") == "system"

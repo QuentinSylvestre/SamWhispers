@@ -100,13 +100,33 @@ def leave_old_version_folder() -> None:
         os.chdir(Path.home())
 
 
+def find_bundled_libraries() -> None:
+    """Let Python packages find the libraries in the bundle (Linux).
+
+    sounddevice asks for PortAudio by name. That only searches the system, where
+    most desktops don't have it.
+    """
+    from ctypes import util
+
+    search_system = util.find_library
+
+    def find_library(name: str) -> str | None:
+        bundled = sorted(bundle_dir().glob(f"lib{name}.so*"))
+        return str(bundled[0]) if bundled else search_system(name)
+
+    util.find_library = find_library
+
+
 def use_system_libraries() -> None:
     """Stop programs we start from loading the bundled libraries (Linux).
 
     The bundle puts its own folder in LD_LIBRARY_PATH. This process has already
     read it, but the browser, xclip or the speech engine would inherit it, and
-    after an update it names a folder that is gone.
+    after an update it names a folder that is gone. Our own program, started
+    again as the worker or the overlay, must then set it up itself.
     """
+    if sys.platform == "linux":
+        os.environ["PYINSTALLER_RESET_ENVIRONMENT"] = "1"
     original = os.environ.pop("LD_LIBRARY_PATH_ORIG", "")
     # After an update, "original" is what the previous version left behind
     kept = [p for p in original.split(":") if p and not p.startswith("/tmp/.mount_")]

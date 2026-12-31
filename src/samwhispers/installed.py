@@ -76,11 +76,18 @@ def _run_app() -> None:
 
 
 def main() -> None:
-    from samwhispers.launch import bundle_dir, leave_old_version_folder, use_system_libraries
+    from samwhispers.launch import (
+        bundle_dir,
+        find_bundled_libraries,
+        leave_old_version_folder,
+        use_system_libraries,
+    )
 
     use_system_libraries()
     leave_old_version_folder()
-    if sys.platform == "linux":  # xclip is bundled; one that is installed comes first
+    if sys.platform == "linux":
+        find_bundled_libraries()
+        # xclip is bundled; one that is installed comes first
         os.environ["PATH"] = f"{os.environ.get('PATH', '')}:{bundle_dir() / 'bin'}"
     role = sys.argv[1] if len(sys.argv) > 1 else ""
     if role == "worker":
