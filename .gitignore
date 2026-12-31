@@ -11,3 +11,5 @@ tools/
 .kiro/
 .playwright-mcp/
 .vscode/
+build/
+dist/

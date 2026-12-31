@@ -1,0 +1,142 @@
+# Builds, tests and publishes the installable app when a version tag (vX.Y.Z) is
+# pushed. The tag's message becomes the release notes. Started by hand, it does
+# everything except publishing.
+name: Release
+
+on:
+  push:
+    tags:
+      - 'v*.*.*'
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+# Installed copies update themselves from what this publishes, so the actions are
+# pinned to exact commits.
+jobs:
+  build:
+    strategy:
+      matrix:
+        # The oldest Ubuntu available: the package needs its libc or a newer one
+        os: [windows-latest, ubuntu-22.04]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
+    defaults:
+      run:
+        shell: bash
+    env:
+      GH_TOKEN: ${{ github.token }}
+      XVFB: ${{ matrix.os != 'windows-latest' && 'xvfb-run -a' || '' }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
+        with:
+          python-version: '3.13'
+
+      - name: The tag matches the version of the source
+        if: github.ref_type == 'tag'
+        run: |
+          version=$(sed -n 's/^__version__ = "\(.*\)"/\1/p' src/samwhispers/__init__.py)
+          if [ "$GITHUB_REF_NAME" != "v$version" ]; then
+            echo "::error::Tag $GITHUB_REF_NAME, but __version__ is $version"
+            exit 1
+          fi
+
+      - name: System packages
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libportaudio2 xclip xvfb tk zstd gcc linux-libc-dev
+
+      - name: Install
+        run: |
+          # The exact versions go into what installed copies update to
+          pip install --require-hashes -r packaging/requirements.txt
+          pip install --no-deps .
+          dotnet tool install -g vpk --version 1.2.161
+          echo "$HOME/.dotnet/tools" >> "$GITHUB_PATH"
+
+      - name: Lint, types and tests
+        run: |
+          python -m ruff check src/ tests/ packaging/
+          python -m mypy src/
+          $XVFB python -m pytest tests/ -v
+
+      - name: Release notes
+        run: |
+          if [ "$GITHUB_REF_TYPE" = tag ]; then
+            # The checkout only keeps the commit, not the tag's message
+            git fetch --force origin "refs/tags/$GITHUB_REF_NAME:refs/tags/$GITHUB_REF_NAME"
+            git tag -l --format='%(contents:subject)%0a%0a%(contents:body)' "$GITHUB_REF_NAME" > notes.md
+          else
+            echo 'Test build' > notes.md
+          fi
+
+      - name: Build
+        run: |
+          python packaging/build.py --out dist/new --notes notes.md
+          python packaging/build.py --out dist/broken --version 0.0.1 --broken
+
+      - name: Get the previous release, to update from it
+        run: |
+          if [ "$RUNNER_OS" = Windows ]; then
+            files=(-p '*Setup.exe' -p '*.*.*-full.nupkg' -p 'releases.win.json')
+          else
+            files=(-p '*.AppImage' -p '*-linux-full.nupkg' -p 'releases.linux.json')
+          fi
+          previous=$(gh release list -R "$GITHUB_REPOSITORY" --exclude-drafts --exclude-pre-releases \
+            --json tagName --jq '.[].tagName')
+          for tag in $previous; do
+            [ "$tag" != "$GITHUB_REF_NAME" ] || continue
+            # An early release may have no package for this system
+            gh release view "$tag" -R "$GITHUB_REPOSITORY" --json assets --jq '.assets[].name' > assets.txt
+            grep -qF "${files[-1]}" assets.txt || continue
+            echo "Updating from $tag"
+            gh release download "$tag" -R "$GITHUB_REPOSITORY" -D dist/old "${files[@]}"
+            [ "$RUNNER_OS" != Windows ] || rm -f dist/old/*-linux-full.nupkg
+            exit 0
+          done
+          echo "No earlier package: updating from a test build"
+          python packaging/build.py --out dist/old --version 0.0.2
+
+      - name: Install, update and use the packages
+        run: $XVFB python packaging/test_release.py --old dist/old --new dist/new --broken dist/broken
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: package-${{ runner.os }}
+          path: |
+            dist/new/*
+            notes.md
+          if-no-files-found: error
+
+  publish:
+    needs: build
+    if: github.event_name == 'push' && github.ref_type == 'tag'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          path: packages
+
+      - name: Publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+          # Set the repository variable PUBLISH_LINUX to true once the hotkey, the
+          # paste and the tray icon have been checked on a real X11 desktop.
+          PUBLISH_LINUX: ${{ vars.PUBLISH_LINUX }}
+        run: |
+          files=(packages/package-Windows/dist/new/*)
+          if [ "$PUBLISH_LINUX" = true ]; then
+            files+=(packages/package-Linux/dist/new/*)
+          fi
+          # Files are uploaded to a draft, published only once they are all there
+          gh release create "$GITHUB_REF_NAME" -R "$GITHUB_REPOSITORY" --verify-tag \
+            --title "SamWhispers ${GITHUB_REF_NAME#v}" \
+            --notes-file packages/package-Windows/notes.md "${files[@]}"
