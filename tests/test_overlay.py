@@ -128,3 +128,51 @@ def test_last_lines_keeps_the_newest_words() -> None:
     assert last_lines("short", 11, len) == "short"
     assert last_lines("今日は良い天気です", 4, len) == "い天気で\nす"  # no spaces to break at
     assert last_lines("", 11, len) == ""
+
+
+def test_window_appears_at_the_bottom_of_the_screen() -> None:
+    tk = pytest.importorskip("tkinter")
+    try:
+        root = tk.Tk()
+    except tk.TclError:
+        pytest.skip("no display")
+    root.withdraw()
+    root.update_idletasks()
+    with patch.object(ov.OverlayApp, "_read_stdin"):  # pytest has no input to read
+        app = ov.OverlayApp(root)
+    places: list[tuple[int, int]] = []
+
+    def look() -> None:
+        places.append((root.winfo_rootx(), root.winfo_rooty()))
+        root.destroy()
+
+    app._state = "recording"
+    root.after(600, look)
+    root.mainloop()
+    x, y = places[0]
+    assert x > app._sw / 4
+    assert y > app._sh / 2
+
+
+def test_window_closes_when_its_drawing_fails() -> None:
+    tk = pytest.importorskip("tkinter")
+    try:
+        tk.Tk().destroy()
+    except tk.TclError:
+        pytest.skip("no display")
+    ticks: list[int] = []
+
+    def tick(app: ov.OverlayApp) -> None:
+        if ticks:
+            raise RuntimeError("no image")
+        ticks.append(1)
+        app.root.after(10, app._tick)
+        app.root.after(5000, app.root.destroy)  # else a failing test never ends
+
+    with (
+        patch.object(ov.OverlayApp, "_read_stdin"),
+        patch.object(ov.OverlayApp, "_tick", tick),
+        pytest.raises(SystemExit) as ended,
+    ):
+        ov.main()
+    assert ended.value.code == 1

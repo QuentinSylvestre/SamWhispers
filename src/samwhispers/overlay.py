@@ -277,7 +277,8 @@ class OverlayApp:
         s = self._scale
         margin = int(_MARGIN * s)
         x, y = bottom_center_geometry(self._sw, self._sh, w, h, margin)
-        self.root.geometry(f"{w}x{h}+{x}+{y}")
+        self._geometry = f"{w}x{h}+{x}+{y}"
+        self.root.geometry(self._geometry)
         if self.canvas is not None:
             self.canvas.destroy()
         self._spinner_img_id = 0
@@ -375,6 +376,8 @@ class OverlayApp:
                 self._build_canvas(int(_W * s), int(_H * s))
 
         if not self._visible:
+            # X11 forgets a position set before the window was hidden
+            self.root.geometry(self._geometry)
             self.root.deiconify()
             self.root.attributes("-topmost", True)
             self._visible = True
@@ -501,11 +504,23 @@ def main() -> None:
     except Exception as exc:  # pragma: no cover - needs a display
         log.info("Overlay unavailable: %s", exc)
         return
+    failed = False
+
+    def stop(*error: Any) -> None:
+        # The drawing has stopped: close, or the window stays on the screen
+        nonlocal failed
+        failed = True
+        log.error("The overlay stopped working", exc_info=error)
+        root.destroy()
+
+    root.report_callback_exception = stop
     OverlayApp(root)
     try:
         root.mainloop()
     except KeyboardInterrupt:
         pass
+    if failed:
+        sys.exit(1)
 
 
 if __name__ == "__main__":
