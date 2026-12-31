@@ -2,10 +2,13 @@
 
 from __future__ import annotations
 
+import contextlib
 import logging
 import re
+import socket
 import threading
 import time
+from typing import Any
 
 import httpx
 
@@ -35,6 +38,7 @@ class WhisperClient:
         self._prompt: str = ""
         self._shutdown_event = shutdown_event
         self._closed = False
+        self._socket: socket.socket | None = None
         self._client = httpx.Client(
             base_url=server_url.rstrip("/"),
             # Loading the certificates takes up to a second; plain http needs none
@@ -78,7 +82,7 @@ class WhisperClient:
                     "/inference",
                     files={"file": ("audio.wav", wav_bytes, "audio/wav")},
                     data=data,
-                    extensions={"trace": self._abort_if_closed},
+                    extensions={"trace": self._on_http_step},
                 )
                 if resp.status_code >= 500:
                     last_exc = httpx.HTTPStatusError(
@@ -125,12 +129,21 @@ class WhisperClient:
         except httpx.HTTPError:
             return False
 
-    def _abort_if_closed(self, event: str, info: object) -> None:
-        """Send nothing after close(), which can't interrupt a pending connect."""
+    def _on_http_step(self, event: str, info: dict[str, Any]) -> None:
+        """Keep the socket for close(), and send nothing after it.
+
+        close() can't interrupt a pending connect.
+        """
+        if event.endswith(("connect_tcp.complete", "start_tls.complete")):
+            self._socket = info["return_value"].get_extra_info("socket")
         if self._closed and event.endswith("send_request_headers.started"):
             raise RuntimeError("Client closed")
 
     def close(self) -> None:
         """Close, cancelling a request under way in another thread."""
         self._closed = True
+        if self._socket is not None:
+            # On Linux, closing alone does not end a read waiting in another thread
+            with contextlib.suppress(OSError):
+                self._socket.shutdown(socket.SHUT_RDWR)
         self._client.close()
