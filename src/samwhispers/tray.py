@@ -259,6 +259,15 @@ def run_tray(
         supervisor.set_busy_listener(None)
 
 
+def _receive_clicks(icon: Any) -> None:
+    """Ask X11 for the clicks on the icon: pystray handles them but doesn't ask."""
+    from Xlib import X  # type: ignore[import-untyped]
+
+    icon._window.change_attributes(
+        event_mask=X.ExposureMask | X.StructureNotifyMask | X.ButtonPressMask
+    )
+
+
 def _run_apart(icon: Any, changes: queue.Queue[Callable[[], None]], stop_event: Any) -> None:
     """Show the icon from other threads, until ``stop_event`` is set."""
 
@@ -267,6 +276,10 @@ def _run_apart(icon: Any, changes: queue.Queue[Callable[[], None]], stop_event: 
             changes.get()()
 
     def show() -> None:
+        try:
+            _receive_clicks(icon)
+        except Exception:
+            log.warning("Clicks on the tray icon won't work", exc_info=True)
         try:
             icon.run()
         except Exception:
