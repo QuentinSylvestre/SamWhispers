@@ -7,6 +7,8 @@ import os
 import shutil
 import subprocess
 import sys
+import threading
+import webbrowser
 from typing import Any
 
 log = logging.getLogger("samwhispers")
@@ -47,10 +49,27 @@ def check_notify_available() -> bool:
 def _notify_linux(title: str, message: str, on_click_url: str | None = None) -> None:
     cmd = ["notify-send", "--app-name=SamWhispers", title, message]
     if on_click_url:
-        cmd += ["--action=default=Open"]
-    result = subprocess.run(cmd, check=True, timeout=5, capture_output=True, text=True)
-    if on_click_url and "default" in (result.stdout or ""):
-        subprocess.Popen(["xdg-open", on_click_url])
+        threading.Thread(
+            target=_notify_linux_with_link, args=(cmd, on_click_url), daemon=True, name="notify"
+        ).start()
+    else:
+        subprocess.run(cmd, check=True, timeout=5, capture_output=True)
+
+
+def _notify_linux_with_link(cmd: list[str], url: str) -> None:
+    """Show a notification and wait, as long as it is there, for a click on it."""
+    try:
+        try:
+            clicked = subprocess.run(
+                [*cmd, "--action=default=Open"], check=True, capture_output=True, text=True
+            )
+        except subprocess.CalledProcessError:  # before libnotify 0.8: no buttons
+            subprocess.run(cmd, check=True, timeout=5, capture_output=True)
+            return
+        if "default" in clicked.stdout:
+            webbrowser.open(url)
+    except Exception:
+        log.warning("Desktop notification failed (url=%r)", url)
 
 
 def _notify_windows(title: str, message: str, on_click_url: str | None = None) -> None:

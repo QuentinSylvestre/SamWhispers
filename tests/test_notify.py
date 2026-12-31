@@ -2,9 +2,12 @@
 
 from __future__ import annotations
 
-from unittest.mock import patch
+import subprocess
+import threading
+import time
+from unittest.mock import MagicMock, patch
 
-from samwhispers.notify import check_notify_available, notify
+from samwhispers.notify import _notify_linux, check_notify_available, notify
 
 
 def test_notify_linux_calls_notify_send() -> None:
@@ -89,3 +92,37 @@ def test_notify_windows_passes_env_vars() -> None:
         script = mock_sub.Popen.call_args[0][0][-1]
         assert "Test Title" not in script
         assert "$env:SW_TITLE" in script
+
+
+def test_linux_link_works_as_long_as_the_notification_is_shown() -> None:
+    clicked = threading.Event()
+    opened = threading.Event()
+
+    def show(cmd: list[str], timeout: float | None = None, **_: object) -> MagicMock:
+        if not clicked.wait(timeout if timeout is None else timeout / 100):
+            raise subprocess.TimeoutExpired(cmd, timeout or 0)
+        return MagicMock(stdout="default\n")
+
+    with (
+        patch("samwhispers.notify.subprocess.run", side_effect=show),
+        patch("samwhispers.notify.subprocess.Popen"),
+        patch("webbrowser.open", side_effect=lambda _url: opened.set()),
+    ):
+        _notify_linux("Title", "Message", "http://127.0.0.1/#logs")  # doesn't wait for the click
+        time.sleep(0.2)
+        clicked.set()
+        assert opened.wait(5)
+
+
+def test_linux_without_buttons_still_shows_the_notification() -> None:
+    shown = threading.Event()
+
+    def show(cmd: list[str], **_: object) -> MagicMock:
+        if any(arg.startswith("--action") for arg in cmd):
+            raise subprocess.CalledProcessError(1, cmd)
+        shown.set()
+        return MagicMock(stdout="")
+
+    with patch("samwhispers.notify.subprocess.run", side_effect=show):
+        _notify_linux("Title", "Message", "http://127.0.0.1/#logs")
+        assert shown.wait(5)
