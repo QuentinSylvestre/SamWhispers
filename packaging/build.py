@@ -193,9 +193,12 @@ def run_pyinstaller(src: Path, work: Path) -> Path:
         "--workpath", str(work / "pyinstaller"), "--specpath", str(work),
         "--icon", str(icon),
     ]
-    for package in ("uvicorn", "pynput", "pystray"):
-        cmd += ["--collect-submodules", package]
-    for module in HIDDEN:
+    cmd += ["--collect-submodules", "uvicorn"]
+    # Named one by one: PyInstaller finds them by importing the package, which fails
+    # without a display (as in the release workflow) and leaves them out
+    system = "win32" if WINDOWS else "xorg"
+    backends = [f"pynput.keyboard._{system}", f"pynput.mouse._{system}", f"pystray._{system}"]
+    for module in [*HIDDEN, *backends]:
         cmd += ["--hidden-import", module]
     for folder in ("web", "assets"):
         cmd += ["--add-data", f"{src / 'samwhispers' / folder}{os.pathsep}samwhispers/{folder}"]
