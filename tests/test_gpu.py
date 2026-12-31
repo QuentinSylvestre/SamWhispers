@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import io
+import sys
 import tomllib
 import zipfile
 from dataclasses import replace
@@ -15,6 +16,8 @@ import respx
 
 from samwhispers import engine, gpu
 from samwhispers.config import installed_config_path, write_installed_config
+
+pytestmark = pytest.mark.skipif(sys.platform != "win32", reason="NVIDIA download is Windows only")
 
 
 class Supervisor:

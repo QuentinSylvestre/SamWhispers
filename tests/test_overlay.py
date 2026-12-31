@@ -3,9 +3,11 @@
 from __future__ import annotations
 
 import json
+import sys
 from unittest.mock import MagicMock, patch
 
 import numpy as np
+import pytest
 
 from samwhispers import overlay as ov
 from samwhispers.audio import compute_level
@@ -101,6 +103,7 @@ def test_stop_is_safe_without_start() -> None:
     OverlayController().stop()  # must not raise
 
 
+@pytest.mark.skipif(sys.platform != "win32", reason="Windows window flags")
 def test_start_passes_create_no_window_on_windows() -> None:
     c = OverlayController()
     proc = _fake_proc()

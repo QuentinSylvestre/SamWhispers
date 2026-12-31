@@ -17,6 +17,7 @@ permissions:
 jobs:
   build:
     strategy:
+      fail-fast: false # show the result of both systems
       matrix:
         # The oldest Ubuntu available: the package needs its libc or a newer one
         os: [windows-latest, ubuntu-22.04]
@@ -63,7 +64,8 @@ jobs:
       - name: Lint, types and tests
         run: |
           python -m ruff check src/ tests/ packaging/
-          python -m mypy src/
+          # Windows code is only typed for Windows
+          python -m mypy src/ --platform win32
           $XVFB python -m pytest tests/ -v
 
       - name: Release notes
