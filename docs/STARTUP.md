@@ -33,6 +33,11 @@ The simplest way to toggle start-at-login is the **Recording** section of the
 config UI (open `http://127.0.0.1:7891`, or the tray's *Open settings*). Flip
 "Start at login" — it applies immediately. The CLI below does the same thing.
 
+In the installed app, this switch is the only thing you need. Its login entry
+(`samwhispers-app`) is separate from the one of a source copy, and uninstalling on
+Windows removes it. On Linux it is a file in `~/.config/autostart`, not a systemd
+service. The rest of this page is about a source copy.
+
 ## The autostart command
 
 On Linux and Windows, one command sets up login autostart for you:

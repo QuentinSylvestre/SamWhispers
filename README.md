@@ -13,7 +13,46 @@ Uses [whisper.cpp](https://github.com/ggerganov/whisper.cpp) for local transcrip
 5. Text is (optionally) cleaned up by an AI model
 6. Result is pasted into the active application via clipboard
 
-## Quick start
+## Install the app
+
+On Windows (64-bit), download and run
+`QuentinSylvestre.SamWhispers-win-Setup.exe` from the
+[latest release](https://github.com/QuentinSylvestre/SamWhispers/releases/latest).
+It needs no administrator rights and no other software. The settings page opens in
+your browser, downloads a speech model (150 or 490 MB), and you can dictate.
+
+The app is not signed yet, so Windows may show "Windows protected your PC": click
+**More info**, then **Run anyway**.
+
+On Linux (64-bit Intel or AMD, X11 desktop), download the `.AppImage` from the
+latest release when it has one, make it executable, and run it. Keep it in a folder
+you can write to, since it updates itself in place. On macOS,
+[run it from the source](#quick-start-from-the-source).
+
+On Linux the tray icon has no menu: clicking it opens the settings page, which also has
+a **Quit SamWhispers** button.
+
+**Updates.** The app looks for a new version when it starts and once a day, and
+downloads it in the background. Choose **Restart to update** in the tray menu (Windows)
+or on the settings page to install it at once; otherwise it installs at the next start. It
+never restarts by itself. **About**, at the end of the settings page, shows the
+version and has a **Check for updates** button.
+
+**NVIDIA cards.** The app uses the processor. On Windows with an NVIDIA card, the
+**Speech recognition** section offers a download (about 700 MB) that makes it use the
+card, which is much faster. On Linux, this needs a [source copy](#quick-start-from-the-source).
+
+**Uninstalling.** Use Windows' **Installed apps**, or delete the `.AppImage` (first
+turn off **Start at login**). Your files stay in `%LOCALAPPDATA%\samwhispers`
+(Linux: `~/.local/share/samwhispers`): the history, the models, and
+`installed/config.toml`, which holds your settings and any API key you saved. Delete
+that folder to remove them. If you also use a source copy, delete only its
+`installed` and `engines` folders: the rest is shared.
+
+**With a source copy on the same computer.** Only one of the two runs at a time. They
+share the history and its limit; each has its own settings and its own login entry.
+
+## Quick start from the source
 
 ```bash
 # 1. install (from the cloned repo)
@@ -399,7 +438,9 @@ Startup-folder shortcut on Windows).
 ### Config UI (browser)
 
 When the supervisor runs, it serves a local config UI at
-**http://127.0.0.1:7891/** (also reachable via the tray's *Open settings*).
+**http://127.0.0.1:7891/** (also reachable via the tray's *Open settings*). If
+another program uses that port, the next free one is used; the tray always opens the
+right page.
 Everyday settings are on one page, with the rest folded under **Advanced**. Change
 what you need and click **Save** — the config is validated,
 written to `config.toml`, and the worker restarts automatically when a change
@@ -442,9 +483,10 @@ authentication boundary, so do not proxy or expose the port beyond loopback.
 
 When `history.enabled` is set (default), each transcription is saved to a local
 SQLite database (`<data-dir>/samwhispers/history.db`). Browse, search, copy, and
-delete entries from the **History** tab in the config UI. Set
-`history.max_entries` to cap retention (`0` = unlimited); the oldest entries are
-pruned automatically. History never leaves your machine.
+delete entries from the **History** tab in the config UI. **Entries to keep** in the
+settings limits how many are kept (`0` = all of them, the default); beyond it, the
+oldest are deleted. The limit is stored with the history. `history.max_entries` in
+`config.toml` is no longer used. History never leaves your machine.
 
 ### Translation
 
@@ -755,13 +797,41 @@ sudo apt install gcc python3-dev linux-libc-dev
 
 These are not needed on Windows.
 
+### Building and releasing the installable app
+
+The app is built with PyInstaller and [Velopack](https://velopack.io), on the system
+it is for. It needs Python 3.12 or later and the .NET SDK:
+
+```bash
+pip install ".[package]"
+dotnet tool install -g vpk --version 1.2.161
+python packaging/build.py --out dist/new
+```
+
+`packaging/test_release.py` installs, updates and uninstalls real packages, in a
+temporary folder.
+
+To publish a version:
+
+1. Set `__version__` in `src/samwhispers/__init__.py` and commit.
+2. Tag the commit with an annotated tag and push it. Its message becomes the release
+   notes shown in the app: `git tag -a v0.2.0`, then `git push origin v0.2.0`.
+
+The [release workflow](.github/workflows/release.yml) then builds, tests and
+publishes the packages. It publishes nothing if a test fails or if the tag and the
+version differ. Installed copies update to what it publishes. The Linux package is
+published only when the repository variable `PUBLISH_LINUX` is `true`.
+
+To sign the Windows app, give `packaging/build.py` signtool's options in the
+`SIGN_PARAMS` environment variable.
+
 ### Brand assets
 
 The SamWhispers "Ghost Ribbon" icons ship inside the package:
 
 - `src/samwhispers/assets/tray/<state>/` — tray status icons (running, warning,
   not_running, error) in PNG sizes 16–256, plus `.ico` variants.
-- `src/samwhispers/assets/app/` — desktop app icons for future packaging
+- `src/samwhispers/assets/app/` — desktop app icons
   (`windows/SamWhispers.ico`, `macos/SamWhispers.icns`, and a PNG set 16–1024).
 - `src/samwhispers/web/{favicon,pwa,logo}/` and `web/site.webmanifest` — favicon,
   PWA install icons, and the in-app header wordmark, served by the config UI
@@ -780,4 +850,5 @@ The SamWhispers "Ghost Ribbon" icons ship inside the package:
 
 ## License
 
-MIT
+MIT, see [LICENSE](LICENSE). The installable app also contains other programs and
+libraries; their licenses are in its `THIRD-PARTY-NOTICES.txt`.
